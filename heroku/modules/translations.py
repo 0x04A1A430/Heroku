@@ -265,6 +265,39 @@ class Translations(loader.Module):
             ),
         )
 
+    async def _is_valid_langpack(self, url: str) -> bool:
+        """Download and decode pack before it is written to the database"""
+        from .._internal import fetch_text
+
+        try:
+            content = await utils.run_sync(fetch_text, url)
+        except Exception:
+            logger.warning("Unable to download language pack", exc_info=True)
+            return False
+
+        try:
+            data = self.allmodules.translator._get_pack_raw(
+                content, url.split(".")[-1]
+            )
+        except Exception:
+            logger.warning("Unable to decode language pack", exc_info=True)
+            return False
+
+        if not isinstance(data, dict) or not data:
+            return False
+
+        return all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in data.items()
+        ) or all(
+            isinstance(pack, dict)
+            and all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in pack.items()
+            )
+            for pack in data.values()
+        )
+
     @loader.command()
     async def dllangpackcmd(self, message: Message):
         if not (args := utils.get_args_raw(message)) or not utils.check_url(args):

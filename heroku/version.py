@@ -68,7 +68,7 @@ async def check_branch(me_id: int, allowed_ids: list[int] | None, self):
     try:
         reset_to_master(repo_path)
         restore_worktree(repo_path)
-        self.client.log_out()
+        await self.client.log_out()
     except Exception:
         pass
 

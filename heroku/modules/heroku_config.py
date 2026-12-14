@@ -673,12 +673,16 @@ class HerokuConfigMod(loader.Module):
         obj_type: bool | str = False,
     ):
         try:
-            if value in self.lookup(mod).config._config[option].value:
-                self.lookup(mod).config._config[option].value.remove(value)
-            else:
-                self.lookup(mod).config._config[option].value += [value]
+            current = list(self.lookup(mod).config[option] or [])
+            # Assign the new list instead of mutating it in place, otherwise
+            # the change is not marked for saving and is lost on restart
+            new_value = (
+                [item for item in current if item != value]
+                if value in current
+                else [*current, value]
+            )
 
-            self.lookup(mod).config.reload()
+            self.lookup(mod).config[option] = new_value
         except loader.validators.ValidationError as e:
             await call.edit(
                 self._validation_error_text(e),

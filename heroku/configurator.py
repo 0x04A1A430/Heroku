@@ -28,7 +28,21 @@ def tty_input(text: str, tty: bool) -> str:
     Print text to terminal if tty is True,
     otherwise removes all ANSI escape sequences
     """
-    return input(text if tty else re.sub(r"\033\[[0-9;]*m", "", text))
+    try:
+        return input(text if tty else re.sub(r"\033\[[0-9;]*m", "", text))
+    except EOFError:
+        exit_no_input()
+
+
+def exit_no_input():
+    """Explain why the interactive configurator can't continue"""
+    sys.exit(
+        "\n\033[0;91mInteractive input is required to configure the API ID and"
+        " hash, but stdin is closed (non-interactive environment).\033[0m\n"
+        "Run Heroku from an interactive terminal, or provide credentials via"
+        " `config.json`, the `api_id`/`api_hash` environment variables, or the"
+        " `--no-auth` flag."
+    )
 
 
 def api_config(tty: bool | None = None):
@@ -38,7 +52,10 @@ def api_config(tty: bool | None = None):
 
     if tty is None:
         print("\033[0;91mThe quick brown fox jumps over the lazy dog\033[0m")
-        tty = input("Is the text above colored? [y/N]").lower() == "y"
+        try:
+            tty = input("Is the text above colored? [y/N]").lower() == "y"
+        except EOFError:
+            exit_no_input()
 
     if tty:
         print_banner("banner.txt")

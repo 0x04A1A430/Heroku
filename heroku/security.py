@@ -433,10 +433,10 @@ class SecurityManager:
         if not (config := self.get_flags(func)):
             return False
 
-        if not user_id:
+        if not user_id and message is not None:
             user_id = message.sender_id
 
-        if not user_id:
+        if not user_id and message is not None:
             user_id = message.peer_id
 
         is_channel = False
@@ -656,7 +656,9 @@ class SecurityManager:
                 participant = self._cache[cache_obj]["user"]
             else:
                 full_chat = await message.client(GetFullChatRequest(message.chat_id))
-                participants = full_chat.full_chat.participants.participants
+                participants = (
+                    getattr(full_chat.full_chat.participants, "participants", None) or []
+                )
                 participant = next(
                     (
                         possible_participant

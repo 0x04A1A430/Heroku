@@ -26,6 +26,9 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Telegram Bot API allows at most 50 results per inline query answer
+INLINE_RESULTS_LIMIT = 50
+
 
 class Events(InlineUnit):
     async def _message_handler(self: "InlineManager", message):
@@ -120,14 +123,38 @@ class Events(InlineUnit):
                         "Got invalid type from inline handler. It contains field"
                         " `file`, so it must contain `mime_type` as well"
                     )
+                    await wrapped_query.e500()
+                    return
 
             try:
+                if len(result) > INLINE_RESULTS_LIMIT:
+                    # Telegram rejects answers with more than 50 results, so
+                    # paginate them via `next_offset`. Handlers returning a
+                    # smaller amount are passed through as is (they may manage
+                    # their own pagination).
+                    try:
+                        offset = int(getattr(wrapped_query, "offset", 0) or 0)
+                    except (TypeError, ValueError):
+                        offset = 0
+
+                    offset = max(offset, 0)
+                    chunk = result[offset : offset + INLINE_RESULTS_LIMIT]
+                    next_offset = (
+                        str(offset + INLINE_RESULTS_LIMIT)
+                        if len(result) > offset + INLINE_RESULTS_LIMIT
+                        else None
+                    )
+                else:
+                    chunk = result
+                    next_offset = None
+
                 await wrapped_query.answer(
                     [
                         await self._build_inline_result(wrapped_query, res)
-                        for res in result
+                        for res in chunk
                     ],
                     cache_time=0,
+                    next_offset=next_offset,
                 )
             except Exception:
                 logger.exception(
@@ -224,6 +251,8 @@ class Events(InlineUnit):
         if reply_markup is None:
             reply_markup = []
 
+        self._prune_custom_map()
+
         call_data = (
             call.data.decode("utf-8", errors="ignore")
             if isinstance(call.data, (bytes, bytearray))
@@ -307,43 +336,47 @@ class Events(InlineUnit):
 
                     return result
 
-        if call_data in self._custom_map:
+        custom_entry = self._custom_map.get(call_data)
+        if custom_entry is not None:
             match True:
                 case _ if (
-                    self._custom_map[call_data].get("disable_security", False)
+                    custom_entry.get("disable_security", False)
                     or (
-                        self._custom_map[call_data].get("force_me", False)
+                        custom_entry.get("force_me", False)
                         and user_id == self._me
                     )
-                    or not self._custom_map[call_data].get("force_me", False)
+                    or not custom_entry.get("force_me", False)
                     and (
                         await self.check_inline_security(
-                            func=self._custom_map[call_data].get(
+                            func=custom_entry.get(
                                 "perms_map",
                                 lambda: self._client.dispatcher.security._default,
                             )(),
                             user=user_id,
                         )
-                        if "message" in self._custom_map[call_data]
+                        if "message" in custom_entry
                         else False
                     )
                 ):
                     pass
                 case (
                     _
-                ) if user_id not in self._client.dispatcher.security._owner and user_id not in self._custom_map[
-                    call_data
-                ].get(
+                ) if user_id not in self._client.dispatcher.security._owner and user_id not in custom_entry.get(
                     "always_allow", []
                 ):
                     await call.answer(self.translator.getkey("inline.button403"))
                     return
 
-            await self._custom_map[call_data]["handler"](
-                (InlineCall if call.via_inline else BotInlineCall)(call, self, None),
-                *self._custom_map[call_data].get("args", []),
-                **self._custom_map[call_data].get("kwargs", {}),
-            )
+            try:
+                await custom_entry["handler"](
+                    (InlineCall if call.via_inline else BotInlineCall)(call, self, None),
+                    *custom_entry.get("args", []),
+                    **custom_entry.get("kwargs", {}),
+                )
+            except Exception:
+                logger.exception("Error on running callback watcher!")
+                await call.answer("Ошибка", alert=True)
+
             return
 
     async def _chosen_inline_handler(
@@ -491,8 +524,24 @@ class Events(InlineUnit):
             )
             return
 
-        await inline_query.answer(
-            [
+        try:
+            offset = int(getattr(inline_query, "offset", 0) or 0)
+        except (TypeError, ValueError):
+            offset = 0
+
+        offset = max(offset, 0)
+        # Reserve one slot for the summary article on the first page
+        limit = INLINE_RESULTS_LIMIT - (1 if offset == 0 else 0)
+        page = _help[offset : offset + limit]
+        next_offset = (
+            str(offset + limit) if len(_help) > offset + limit else None
+        )
+
+        results = [i[0] for i in page]
+
+        if offset == 0:
+            results.insert(
+                0,
                 await inline_query.builder.article(
                     title=self.translator.getkey("inline.show_inline_cmds"),
                     description=(
@@ -509,8 +558,11 @@ class Events(InlineUnit):
                         "https://img.icons8.com/fluency/50/000000/info-squared.png"
                     ),
                     id=utils.rand(20),
-                )
-            ]
-            + [i[0] for i in _help],
+                ),
+            )
+
+        await inline_query.answer(
+            results,
             cache_time=0,
+            next_offset=next_offset,
         )

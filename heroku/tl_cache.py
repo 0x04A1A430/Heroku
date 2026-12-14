@@ -14,6 +14,7 @@ import asyncio
 import copy
 import inspect
 import logging
+import sys
 import time
 import typing
 from collections.abc import Callable
@@ -65,6 +66,34 @@ if typing.TYPE_CHECKING:
     from .inline.core import InlineManager
 
 logger = logging.getLogger(__name__)
+
+
+class _FrameProxy:
+    """Lightweight `inspect.FrameInfo` replacement, used for stack walks"""
+
+    __slots__ = ("frame",)
+
+    def __init__(self, frame):
+        self.frame = frame
+
+
+def _iter_stack(skip: int = 1) -> list[_FrameProxy]:
+    """
+    Collect stack frames with `sys._getframe`, which is much cheaper than
+    `inspect.stack()` (it doesn't read source lines and doesn't touch the
+    line cache on every message send).
+    """
+    frames = []
+    try:
+        frame = sys._getframe(skip)
+    except ValueError:
+        return frames
+
+    while frame is not None:
+        frames.append(_FrameProxy(frame))
+        frame = frame.f_back
+
+    return frames
 
 
 class HerokuMessagePacker(MessagePacker):
@@ -158,6 +187,12 @@ class CustomTelegramClient(TelegramClient):
         ] = {}
 
         self._forbidden_constructors: list[int] = []
+
+        # Caches are unbounded on purpose (they hold short-lived entity/permission
+        # records), but they still have to be evicted from time to time, otherwise
+        # a long-running client leaks memory.
+        self._cache_maxsize = 4096
+        self._last_cache_prune = 0.0
 
         self._raw_updates_processor: None | (
             typing.Callable[
@@ -632,6 +667,53 @@ class CustomTelegramClient(TelegramClient):
     def forbidden_constructors(self) -> list[str]:
         return self._forbidden_constructors
 
+    def _prune_caches(self, force: bool = False):
+        """Drop expired cache records and keep caches within `_cache_maxsize`"""
+        now = time.time()
+        total = (
+            len(self._heroku_entity_cache)
+            + len(self._heroku_fullchannel_cache)
+            + len(self._heroku_fulluser_cache)
+            + len(self._heroku_perms_cache)
+        )
+
+        if not force and total <= self._cache_maxsize and now - self._last_cache_prune < 60:
+            return
+
+        self._last_cache_prune = now
+
+        def prune_simple(cache: dict):
+            for key, record in list(cache.items()):
+                if record.expired:
+                    del cache[key]
+
+            # Still too big — evict the oldest records by access timestamp
+            overflow = len(cache) - self._cache_maxsize
+            if overflow > 0:
+                for key, _ in sorted(cache.items(), key=lambda item: item[1].ts)[
+                    :overflow
+                ]:
+                    del cache[key]
+
+        prune_simple(self._heroku_entity_cache)
+        prune_simple(self._heroku_fullchannel_cache)
+        prune_simple(self._heroku_fulluser_cache)
+
+        for entity, perms in list(self._heroku_perms_cache.items()):
+            for user, record in list(perms.items()):
+                if record.expired:
+                    del perms[user]
+
+            overflow = len(perms) - self._cache_maxsize
+            if overflow > 0:
+                for user, _ in sorted(perms.items(), key=lambda item: item[1].ts)[
+                    :overflow
+                ]:
+                    del perms[user]
+
+            if not perms:
+                del self._heroku_perms_cache[entity]
+
     async def force_get_entity(self, *args, **kwargs):
         """Forcefully makes a request to Telegram to get the entity."""
 
@@ -706,6 +788,8 @@ class CustomTelegramClient(TelegramClient):
                 )
                 self._heroku_entity_cache[f"@{resolved_entity.username}"] = cache_record
                 self._heroku_entity_cache[resolved_entity.username] = cache_record
+
+            self._prune_caches()
 
         return copy.deepcopy(resolved_entity)
 
@@ -821,6 +905,8 @@ class CustomTelegramClient(TelegramClient):
                 save_user(f"@{entity.username}")
                 save_user(entity.username)
 
+            self._prune_caches()
+
         return copy.deepcopy(resolved_perms)
 
     async def get_fullchannel(
@@ -873,6 +959,7 @@ class CustomTelegramClient(TelegramClient):
             result,
             exp,
         )
+        self._prune_caches()
         return result
 
     async def get_fulluser(
@@ -925,6 +1012,7 @@ class CustomTelegramClient(TelegramClient):
             result,
             exp,
         )
+        self._prune_caches()
         return result
 
     @staticmethod
@@ -1011,7 +1099,7 @@ class CustomTelegramClient(TelegramClient):
     async def send_file(self, *args, **kwargs) -> Message:
         return await self._topic_guesser(
             super().send_file,
-            inspect.stack(),
+            _iter_stack(),
             *args,
             **kwargs,
         )
@@ -1019,7 +1107,7 @@ class CustomTelegramClient(TelegramClient):
     async def send_message(self, *args, **kwargs) -> Message:
         return await self._topic_guesser(
             super().send_message,
-            inspect.stack(),
+            _iter_stack(),
             *args,
             **kwargs,
         )
@@ -1060,7 +1148,7 @@ class CustomTelegramClient(TelegramClient):
             if item.CONSTRUCTOR_ID in self._forbidden_constructors and next(
                 (
                     frame_info.frame.f_locals["self"]
-                    for frame_info in inspect.stack()
+                    for frame_info in _iter_stack()
                     if hasattr(frame_info, "frame")
                     and hasattr(frame_info.frame, "f_locals")
                     and isinstance(frame_info.frame.f_locals, dict)

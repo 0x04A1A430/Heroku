@@ -18,6 +18,7 @@ import itertools
 import logging
 import os
 import re
+import time
 import typing
 from collections.abc import Callable
 from copy import deepcopy
@@ -69,8 +70,43 @@ class Utils(InlineUnit):
         emoji_id = button.get("emoji_id")
 
         if emoji_id:
-            return str(emoji_id).strip()
+            emoji_id = str(emoji_id).strip()
+            if emoji_id.isdigit():
+                return emoji_id
+
+            logger.warning("Invalid `emoji_id` %r in button, ignoring it", emoji_id)
+
         return None
+
+    def _prune_custom_map(self: "InlineManager"):
+        """Drop outdated `_custom_map` entries (their buttons are unusable)"""
+        now = time.time()
+
+        # Throttle the full scan: it is called on every markup generation
+        if now - getattr(self, "_last_custom_map_prune", 0) < 60:
+            return
+
+        self._last_custom_map_prune = now
+
+        for key, entry in list(self._custom_map.items()):
+            if not isinstance(entry, dict):
+                continue
+
+            if (ttl := entry.get("ttl")) and ttl < now:
+                del self._custom_map[key]
+
+    def _drop_custom_map_of_unit(self: "InlineManager", unit: dict):
+        """Remove `_custom_map` entries, belonging to buttons of `unit`"""
+        for row in unit.get("buttons", []) or []:
+            for button in row:
+                if isinstance(button, dict) and (
+                    callback_data := button.get("_callback_data")
+                ):
+                    self._custom_map.pop(callback_data, None)
+
+        # Galleries and lists keep pagination callbacks outside of `buttons`
+        if callback_data := unit.get("btn_call_data"):
+            self._custom_map.pop(callback_data, None)
 
     def _generate_markup(
         self: "InlineManager",
@@ -93,7 +129,7 @@ class Utils(InlineUnit):
 
         map_ = self._normalize_markup(map_)
 
-        setup_callbacks = False
+        fresh_callbacks = set()
 
         for row in map_:
             for button in row:
@@ -128,10 +164,12 @@ class Utils(InlineUnit):
 
                 if "callback" in button and "_callback_data" not in button:
                     button["_callback_data"] = utils.rand(30)
-                    setup_callbacks = True
+                    fresh_callbacks.add(button["_callback_data"])
 
                 if "input" in button and "_switch_query" not in button:
                     button["_switch_query"] = utils.rand(10)
+
+        self._prune_custom_map()
 
         for row in map_:
             line = []
@@ -143,7 +181,13 @@ class Utils(InlineUnit):
                         btn_kwargs["style"] = style
 
                     if emoji_id := self._get_button_emoji_id(button):
-                        btn_kwargs["icon"] = int(emoji_id)
+                        try:
+                            btn_kwargs["icon"] = int(emoji_id)
+                        except (TypeError, ValueError):
+                            logger.warning(
+                                "Invalid `emoji_id` %r for button, ignoring it",
+                                emoji_id,
+                            )
 
                     match True:
                         case _ if "url" in button:
@@ -158,7 +202,7 @@ class Utils(InlineUnit):
                         case _ if "callback" in button:
                             btn_kwargs["data"] = button["_callback_data"]
 
-                            if setup_callbacks:
+                            if button["_callback_data"] in fresh_callbacks:
                                 self._custom_map[button["_callback_data"]] = {
                                     "handler": button["callback"],
                                     "always_allow": button.get("always_allow", [])
@@ -169,6 +213,7 @@ class Utils(InlineUnit):
                                     "disable_security": button.get(
                                         "disable_security", False
                                     ),
+                                    "ttl": time.time() + self._markup_ttl,
                                 }
 
                         case _ if "input" in button:
@@ -455,7 +500,8 @@ class Utils(InlineUnit):
             try:
                 await self._bot_client.edit_message(
                     inline_message_id or chat_id,
-                    (unit.get("text") or "") if inline_message_id else message_id,
+                    None if inline_message_id else message_id,
+                    None,
                     buttons=self.generate_markup(reply_markup),
                 )
             except Exception:
@@ -590,19 +636,22 @@ class Utils(InlineUnit):
 
     async def _unload_unit(self: "InlineManager", unit_id: str) -> bool:
         """Params `self`, `unit_id` are for internal use only, do not try to pass them"""
-        try:
-            if "on_unload" in self._units[unit_id] and callable(
-                self._units[unit_id]["on_unload"]
-            ):
-                self._units[unit_id]["on_unload"]()
-
-            if unit_id in self._units:
-                del self._units[unit_id]
-            else:
-                return False
-        except Exception:
+        unit = self._units.get(unit_id)
+        if unit is None:
             return False
 
+        try:
+            if callable(unit.get("on_unload")):
+                unit["on_unload"]()
+        except Exception:
+            logger.exception("Error while running `on_unload` of unit %s", unit_id)
+
+        # Buttons of the unit become unusable, so their callbacks must not be
+        # kept in memory (also covers units unloaded by `ttl` via `_cleaner`)
+        self._drop_custom_map_of_unit(unit)
+        self._prune_custom_map()
+
+        del self._units[unit_id]
         return True
 
     def build_pagination(

@@ -33,7 +33,11 @@ if not os.path.isdir(DEBUG_MODS_DIR):
     os.mkdir(DEBUG_MODS_DIR, mode=0o755)
 
 for mod in os.scandir(DEBUG_MODS_DIR):
-    os.remove(mod.path)
+    try:
+        if mod.is_file() and mod.name.endswith(".py"):
+            os.remove(mod.path)
+    except OSError:
+        logger.warning("Не удалось удалить debug-модуль %s", mod.path)
 
 
 @loader.tds

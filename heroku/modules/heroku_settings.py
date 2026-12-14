@@ -40,11 +40,15 @@ class HerokuSettingsMod(loader.Module):
     strings = {"name": "HerokuSettings"}
 
     def get_watchers(self) -> tuple:
-        return [
-            str(watcher.__self__.__class__.strings["name"])
-            for watcher in self.allmodules.watchers
-            if watcher.__self__.__class__.strings is not None
-        ], self._db.get(main.__name__, "disabled_watchers", {})
+        watchers = []
+
+        for watcher in self.allmodules.watchers:
+            cls = watcher.__self__.__class__
+            strings = getattr(cls, "strings", None)
+            name = strings.get("name") if isinstance(strings, dict) else None
+            watchers.append(str(name or cls.__name__))
+
+        return watchers, self._db.get(main.__name__, "disabled_watchers", {})
 
     def _watcher_rules(self, rules: list) -> str:
         if "*" in rules:
@@ -66,7 +70,7 @@ class HerokuSettingsMod(loader.Module):
     async def watchers(self, message: Message):
         watchers, disabled_watchers = self.get_watchers()
         watchers = [
-            f"♻️ {watcher}"
+            f"♻️ {utils.escape_html(watcher)}"
             for watcher in watchers
             if watcher not in list(disabled_watchers.keys())
         ]
@@ -187,14 +191,18 @@ class HerokuSettingsMod(loader.Module):
             return
 
         if args in disabled_watchers and "*" in disabled_watchers[args]:
-            await utils.answer(message, self.strings["enabled"].format(args))
+            await utils.answer(
+                message, self.strings["enabled"].format(utils.escape_html(args))
+            )
             del disabled_watchers[args]
             self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
             return
 
         disabled_watchers[args] = ["*"]
         self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
-        await utils.answer(message, self.strings["disabled"].format(args))
+        await utils.answer(
+            message, self.strings["disabled"].format(utils.escape_html(args))
+        )
 
     @loader.command()
     async def nonickuser(self, message: Message):

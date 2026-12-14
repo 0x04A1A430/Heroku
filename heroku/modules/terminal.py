@@ -30,6 +30,8 @@ logger = logging.getLogger(__name__)
 BANNER_OK = "https://x0.at/grz4.jpg"
 BANNER_BAD = "https://x0.at/4AAH.jpg"
 
+MAX_OUTPUT_SIZE = 64 * 1024
+
 
 def hash_msg(message):
     return f"{str(utils.get_chat_id(message))}/{str(message.id)}"
@@ -51,6 +53,10 @@ async def read_stream(func: Callable, stream, delay: float):
             return
         if chunk:
             data.extend(chunk)
+            if len(data) > MAX_OUTPUT_SIZE:
+                # Keep only the tail of the output, otherwise a chatty
+                # command can eat all the memory of the userbot
+                del data[: len(data) - MAX_OUTPUT_SIZE]
             dirty = True
         if dirty and time.monotonic() - last_update >= interval:
             await func(data.decode(errors="replace"))
@@ -412,6 +418,7 @@ class TerminalMod(loader.Module):
         "/boot",
         "/dev",
         "/etc",
+        "/home",
         "/lib",
         "/lib64",
         "/opt",
@@ -470,22 +477,70 @@ class TerminalMod(loader.Module):
         except ValueError:
             return []
 
+    @staticmethod
+    def _normalize_rm_target(target: str) -> str:
+        target = target.strip().rstrip("/") or "/"
+        expanded = os.path.expanduser(os.path.expandvars(target))
+
+        if not os.path.isabs(expanded):
+            expanded = os.path.abspath(expanded)
+
+        normalized = os.path.normpath(expanded)
+        if normalized.startswith("//"):
+            # POSIX `normpath` keeps double leading slashes, so `rm -rf //`
+            # would otherwise bypass the `/` check
+            normalized = "/" + normalized.lstrip("/")
+
+        return normalized
+
+    @classmethod
+    def _rm_candidates(cls, target: str) -> set[str]:
+        normalized = cls._normalize_rm_target(target)
+        if not normalized:
+            return set()
+
+        candidates = {normalized}
+
+        with contextlib.suppress(OSError, ValueError):
+            candidates.add(os.path.realpath(normalized))
+
+        # `rm -rf /*` and `rm -rf /**` are the same as `rm -rf /`
+        for suffix in ("/**", "/*"):
+            if normalized.endswith(suffix):
+                base = normalized[: -len(suffix)] or "/"
+                candidates.add(base)
+                with contextlib.suppress(OSError, ValueError):
+                    candidates.add(os.path.realpath(base))
+                break
+
+        return candidates
+
     @classmethod
     def _is_dangerous_rm_target(cls, target: str) -> bool:
         if not target or target.startswith("-"):
             return False
 
-        target = target.rstrip()
-        normalized = os.path.normpath(target)
-
-        if normalized in cls.DANGEROUS_RM_TARGETS | cls.DANGEROUS_RM_FILES:
+        if target.strip().rstrip("/") in {"~", "$HOME", "${HOME}", "/home"}:
             return True
 
-        if normalized == "/":
-            return target in {"/*", "/**"}
+        dangerous = cls.DANGEROUS_RM_TARGETS | cls.DANGEROUS_RM_FILES
 
-        for dangerous_target in cls.DANGEROUS_RM_TARGETS - {"/"}:
-            if normalized in {f"{dangerous_target}/*", f"{dangerous_target}/**"}:
+        # Home dir may be located outside of `/root`, e.g. `/home/user`
+        home = os.path.normpath(os.path.expanduser("~"))
+        if home and home != "/":
+            dangerous = dangerous | {home}
+
+        for candidate in cls._rm_candidates(target):
+            if candidate in dangerous:
+                return True
+
+            # Catch globs, which expand to the dangerous targets, e.g. `/ho*`
+            prefix = re.split(r"[*?\[]", candidate, maxsplit=1)[0].rstrip("/") or "/"
+            if (
+                prefix != candidate
+                and prefix != "/"
+                and any(item.startswith(prefix) for item in dangerous)
+            ):
                 return True
 
         return False
@@ -545,6 +600,7 @@ class TerminalMod(loader.Module):
         self.activecmds = {}
         self._inline_pending: dict[str, str] = {}
         self._inline_sessions: dict[str, InlineMessageEditor] = {}
+        self._pending_reply_confirms: dict[str, tuple] = {}
 
     def _build_inline_exec_markup(
         self,
@@ -599,8 +655,14 @@ class TerminalMod(loader.Module):
         user_command = utils.get_args_raw(message)
         reply = await message.get_reply_message()
 
+        from_reply = False
         if not user_command and reply and reply.message:
             user_command = reply.message
+            from_reply = True
+
+        if from_reply and not user_command.strip():
+            await utils.answer(message, self.strings["no_cmd"])
+            return
 
         if not user_command:
             await utils.answer(
@@ -618,7 +680,71 @@ class TerminalMod(loader.Module):
             )
             return
 
+        if from_reply:
+            # Command from a reply must be confirmed before execution,
+            # so a random replied text can't be launched by an accident
+            uid = utils.rand(8)
+            self._pending_reply_confirms[uid] = (message, user_command)
+
+            form = await self.inline.form(
+                message=message,
+                text=self.strings["exec_confirm"].format(
+                    utils.escape_html(user_command)
+                ),
+                reply_markup=[
+                    [
+                        {
+                            "text": self.strings["btn_execute"],
+                            "data": f"terminal/confirm/{uid}",
+                            "style": "primary",
+                        },
+                        {
+                            "text": "❌",
+                            "action": "close",
+                            "style": "danger",
+                        },
+                    ]
+                ],
+                force_me=True,
+            )
+
+            if not form:
+                self._pending_reply_confirms.pop(uid, None)
+                await utils.answer(
+                    message,
+                    self.strings["exec_error"].format(
+                        "Inline confirmation is not available"
+                    ),
+                )
+
+            return
+
         await self.run_command(message, user_command)
+
+    @loader.callback_handler()
+    async def reply_confirm_callback(self, call):
+        if not call.data.startswith("terminal/confirm/"):
+            return
+
+        uid = call.data.split("/")[2]
+        pending = self._pending_reply_confirms.pop(uid, None)
+
+        if not pending:
+            await call.answer(self.strings["no_cmd"], show_alert=True)
+            return
+
+        message, command = pending
+
+        await call.delete()
+
+        if self._is_dangerous(command):
+            await utils.answer(
+                message,
+                self.strings["dangerous_command"].format(utils.escape_html(command)),
+            )
+            return
+
+        await self.run_command(message, command)
 
     @loader.inline_handler()
     async def exec_inline_handler(self, query):

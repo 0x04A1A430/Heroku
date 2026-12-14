@@ -32,6 +32,9 @@ if typing.TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Max time to wait for the inline result to be chosen by the user
+INLINE_CHOSEN_TIMEOUT = 300
+
 
 class List(InlineUnit):
     @tag_client_id("_client.tg_id")
@@ -233,8 +236,25 @@ class List(InlineUnit):
 
             return False
 
-        await self._units[unit_id]["future"].wait()
-        del self._units[unit_id]["future"]
+        unit = self._units.get(unit_id)
+        if unit is None:
+            return False
+
+        try:
+            await asyncio.wait_for(
+                unit["future"].wait(),
+                timeout=INLINE_CHOSEN_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.warning("Timed out waiting for list %s to be chosen by user", unit_id)
+            await self._unload_unit(unit_id)
+            return False
+
+        unit.pop("future", None)
+
+        if unit_id not in self._units:
+            # The unit was unloaded (e.g. by `ttl`) while we were waiting
+            return False
 
         self._units[unit_id]["chat"] = utils.get_chat_id(m)
         self._units[unit_id]["message_id"] = m.id

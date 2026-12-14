@@ -21,10 +21,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ._internal import build_pip_command, restart
+from ._internal import build_pip_command, redact, restart
 
 if "--no-git" in sys.argv:
     os.environ["HEROKU_NO_GIT"] = "1"
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+REQUIREMENTS_FILE = REPO_ROOT / "requirements.txt"
+REQUIREMENTS_HASH_FILE = REPO_ROOT / ".requirements_hash"
 
 
 def get_data_root():
@@ -99,19 +103,34 @@ def get_file_hash(filename):
 
 
 def deps():
-    subprocess.run(
-        build_pip_command(
-            "--upgrade",
-            "-q",
-            "-r",
-            "requirements.txt",
-        ),
-        check=True,
-        timeout=1200,
-        capture_output=True,
-    )
-    with open(".requirements_hash", "w") as f:
-        f.write(get_file_hash("requirements.txt"))
+    try:
+        subprocess.run(
+            build_pip_command(
+                "--upgrade",
+                "-q",
+                "-r",
+                str(REQUIREMENTS_FILE),
+            ),
+            check=True,
+            timeout=1200,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as e:
+        # Don't hide pip's diagnostics: without them the user has no idea why
+        # dependency installation failed
+        output = "\n".join(
+            part.strip() for part in (e.stdout or "", e.stderr or "") if part.strip()
+        )
+        print("❌ Failed to install dependencies:")
+        print(redact(output[-8000:] or f"{e}"))
+        sys.exit(1)
+    except subprocess.TimeoutExpired:
+        print("❌ Dependency installation timed out")
+        sys.exit(1)
+
+    with open(REQUIREMENTS_HASH_FILE, "w") as f:
+        f.write(get_file_hash(REQUIREMENTS_FILE))
 
 
 HELP_REQUESTED = bool({"-h", "--help"} & set(sys.argv))
@@ -131,12 +150,12 @@ if (
     print("Type force_insecure to ignore this warning")
     print("Type no_sudo if your system has no sudo (Debian vibes)")
     inp = input("> ").lower()
-    if inp != "force_insecure":
-        sys.exit(1)
-    elif inp == "no_sudo":
+    if inp == "no_sudo":
         os.environ["NO_SUDO"] = "1"
         print("Added NO_SUDO in your environment variables")
         restart()
+    elif inp != "force_insecure":
+        sys.exit(1)
 
 if sys.version_info < (3, 10, 0):
     print("\U0001f6ab Error: you must use at least Python version 3.10.0")
@@ -186,8 +205,8 @@ else:
         del os.environ["HEROKU_DO_NOT_RESTART2"]
 
     prev_hash = None
-    if os.path.exists(".requirements_hash"):
-        with open(".requirements_hash") as f:
+    if REQUIREMENTS_HASH_FILE.exists():
+        with open(REQUIREMENTS_HASH_FILE) as f:
             prev_hash = f.read().strip()
 
     if not HELP_REQUESTED and prev_hash != get_file_hash("requirements.txt"):

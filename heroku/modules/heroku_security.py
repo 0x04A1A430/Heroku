@@ -294,7 +294,9 @@ class HerokuSecurityMod(loader.Module):
             self.strings["sgroups_list"].format(
                 "\n".join(
                     self.strings["sgroup_li"].format(
-                        group.name, len(group.users), len(group.permissions)
+                        utils.escape_html(group.name),
+                        len(group.users),
+                        len(group.permissions),
                     )
                     for group in self._sgroups.values()
                 )
@@ -335,7 +337,7 @@ class HerokuSecurityMod(loader.Module):
         await utils.answer(
             message,
             self.strings["sgroup_info"].format(
-                group.name,
+                utils.escape_html(group.name),
                 (
                     self.strings["users_list"].format("\n".join(users))
                     if group.users
@@ -347,7 +349,7 @@ class HerokuSecurityMod(loader.Module):
                             "<tg-emoji emoji-id=4974307891025543730>▫️</tg-emoji>"
                             " <b>{}</b> <code>{}</code> <b>{}</b>".format(
                                 self.strings[rule["rule_type"]],
-                                rule["rule"],
+                                utils.escape_html(rule["rule"]),
                                 (
                                     (
                                         self.strings["until"]
@@ -434,6 +436,8 @@ class HerokuSecurityMod(loader.Module):
 
         group, user = target
 
+        group = sgroup
+
         if user.id in group.users:
             await utils.answer(
                 message,
@@ -462,6 +466,8 @@ class HerokuSecurityMod(loader.Module):
             return
 
         group, user = target
+
+        group = sgroup
 
         if user.id not in group.users:
             await utils.answer(
@@ -1284,6 +1290,10 @@ class HerokuSecurityMod(loader.Module):
             await utils.answer(message, self.strings["what"])
             return
 
+        if args[0] == "chat" and len(args) < 2:
+            await utils.answer(message, self.strings["no_rule"])
+            return
+
         if args[0] == "user":
             if len(args) < 2:
                 await utils.answer(message, self.strings["no_rule"])
@@ -1427,6 +1437,10 @@ class HerokuSecurityMod(loader.Module):
                     message, args[1] if len(args) >= 2 else None
                 )
             ):
+                return
+
+            if target is None:
+                await utils.answer(message, self.strings["no_target"])
                 return
 
             if not self._client.dispatcher.security.remove_rules("user", target.id):

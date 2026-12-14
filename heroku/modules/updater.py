@@ -22,6 +22,8 @@ import subprocess
 import time
 import typing
 
+from pathlib import Path
+
 import aiohttp
 import git
 from git import Repo
@@ -211,7 +213,9 @@ class UpdaterMod(loader.Module):
                         if announcement and announcement != previous:
                             await self.inline.bot.send_message(
                                 self.tg_id,
-                                self.strings["announcement"].format(announcement),
+                                self.strings["announcement"].format(
+                                    utils.escape_html(announcement)
+                                ),
                             )
                             self.set("announcement", announcement)
                     case _:
@@ -224,7 +228,9 @@ class UpdaterMod(loader.Module):
         if NO_GIT:
             return
         try:
-            current, self._pending, changelog = self._get_update_state()
+            current, self._pending, changelog = await asyncio.to_thread(
+                self._get_update_state
+            )
         except Exception as e:
             self._log_git_poll_error(e)
             return
@@ -337,10 +343,15 @@ class UpdaterMod(loader.Module):
     @loader.command()
     async def changelog(self, message: Message):
         """Shows the changelog of the last major update"""
-        with open("CHANGELOG.md", encoding="utf-8") as f:
+        path = Path(__file__).resolve().parents[2] / "CHANGELOG.md"
+        if not path.is_file():
+            path = Path("CHANGELOG.md")
+
+        with open(path, encoding="utf-8") as f:
             changelog = f.read().split("##")[1].strip()
+
         if (await self._client.get_me()).premium:
-            changelog.replace(
+            changelog = changelog.replace(
                 "🌑 Heroku",
                 "<tg-emoji emoji-id=5192765204898783881>🌘</tg-emoji><tg-emoji emoji-id=5195311729663286630>🌘</tg-emoji><tg-emoji emoji-id=5195045669324201904>🌘</tg-emoji>",
             )
@@ -905,12 +916,49 @@ class UpdaterMod(loader.Module):
             await utils.answer(message, self.strings["rollback_no_confirm"])
 
     async def rollback_confirm(self, call: InlineCall, number: int):
+        try:
+            number = int(number)
+        except (TypeError, ValueError):
+            await utils.answer(call, self.strings["invalid_args"])
+            return
+
         await utils.answer(call, self.strings["rollback_process"].format(num=number))
         utils.ensure_child_watcher()
-        proc = await asyncio.create_subprocess_shell(
-            f"git reset --hard HEAD~{number}", stdout=asyncio.subprocess.PIPE
-        )
-        await proc.communicate()
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "git",
+                "reset",
+                "--hard",
+                f"HEAD~{number}",
+                cwd=os.path.dirname(utils.get_base_dir()),
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            _, stderr = await process.communicate()
+        except Exception:
+            logger.exception("Rollback failed")
+            await utils.answer(
+                call,
+                "<tg-emoji emoji-id=5121063440311386962>❌</tg-emoji>"
+                " <b>Failed to rollback, check logs for details</b>",
+            )
+            return
+
+        if process.returncode != 0:
+            logger.error(
+                "Rollback failed with exit code %s: %s",
+                process.returncode,
+                stderr.decode(errors="replace")[:2048],
+            )
+            await utils.answer(
+                call,
+                "<tg-emoji emoji-id=5121063440311386962>❌</tg-emoji>"
+                " <b>Rollback failed:</b>\n"
+                f"<code>{utils.escape_html(stderr.decode(errors='replace')[:1024])}</code>",
+            )
+            return
+
         await self.restart_common(call)
 
     async def ubstop_func(self, call: Message | InlineCall):

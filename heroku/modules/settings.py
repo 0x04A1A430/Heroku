@@ -128,6 +128,23 @@ class CoreMod(loader.Module):
             mod_inst.__class__.__name__,
         )
 
+    @staticmethod
+    def _normalize_blacklist_chatid(chatid: int | str) -> int | str:
+        """
+        Write channel ids in the same form as `utils.get_chat_id` returns them
+        (an int without the -100 prefix), so the blacklist actually works
+        """
+        chatid_str = str(chatid)
+
+        if chatid_str.startswith("-100"):
+            chatid_str = chatid_str[4:]
+
+        try:
+            return int(chatid_str)
+        except (TypeError, ValueError):
+            # "<chat_id>.<Module>" entries must stay string
+            return chatid_str
+
     @loader.command(
         ru_doc="Информация о Heroku",
         en_doc="Information of Heroku",
@@ -240,7 +257,33 @@ class CoreMod(loader.Module):
             if reply := await message.get_reply_message():
                 return reply.sender_id
 
-            return message.to_id.user_id if message.is_private else False
+        def peer_id(peer) -> int | None:
+            """Normalize PeerUser/PeerChannel/PeerChat (and int ids) to int"""
+            if isinstance(peer, int):
+                return peer
+
+            if peer is None:
+                return None
+
+            with contextlib.suppress(Exception):
+                return herokutl.utils.get_peer_id(peer)
+
+            for attr in ("user_id", "channel_id", "chat_id"):
+                if value := getattr(peer, attr, None):
+                    return value
+
+            return None
+
+        if reply := await message.get_reply_message():
+            # Channel post (sender_id is PeerChannel) must not crash here
+            if user := peer_id(reply.sender_id):
+                return user
+
+        if message.is_private:
+            if user := peer_id(getattr(message, "to_id", None)):
+                return user
+
+        return False
 
     @loader.command()
     async def blacklistuser(self, message: Message):
@@ -390,7 +433,11 @@ class CoreMod(loader.Module):
             + "<blockquote expandable>"
             + "\n".join(
                 [
-                    (self.config["alias_emoji"] + f" <code>{i}</code> &lt;- {y}")
+                    (
+                        self.config["alias_emoji"]
+                        + f" <code>{utils.escape_html(i)}</code> &lt;- "
+                        + utils.escape_html(y)
+                    )
                     for i, y in self.allmodules.aliases.items()
                 ]
             )
@@ -576,7 +623,8 @@ class CoreMod(loader.Module):
         added_lines = []
         skipped_lines = []
         planned_aliases = {}
-        stored_aliases = {**self.get("aliases", {})}
+        initial_aliases = {**self.get("aliases", {})}
+        stored_aliases = {**initial_aliases}
 
         for aliases, cmd, rest in alias_lines:
             target = f"{cmd} {rest}" if rest else cmd
@@ -602,9 +650,34 @@ class CoreMod(loader.Module):
                     continue
 
                 if not self.allmodules.add_alias(alias, cmd, rest):
+                    # Aliases created before the failure must not be lost
+                    if stored_aliases != initial_aliases:
+                        self.set("aliases", stored_aliases)
+
+                    created_aliases = {
+                        name: target_
+                        for name, target_ in stored_aliases.items()
+                        if name not in initial_aliases
+                    }
+
                     await utils.answer(
                         message,
-                        self.strings["no_command"].format(utils.escape_html(cmd)),
+                        self.strings["no_command"].format(utils.escape_html(cmd))
+                        + (
+                            "\n\n"
+                            + self.strings["aliases_created"].format(
+                                count=len(created_aliases),
+                                aliases="\n".join(
+                                    self.strings["aliases_created_line"].format(
+                                        aliases=utils.escape_html(name),
+                                        command=utils.escape_html(target_),
+                                    )
+                                    for name, target_ in created_aliases.items()
+                                ),
+                            )
+                            if created_aliases
+                            else ""
+                        ),
                     )
                     return
 

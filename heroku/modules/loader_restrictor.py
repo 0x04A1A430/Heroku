@@ -134,6 +134,10 @@ class LoaderRestrictor(loader.Module):
         if not self.poll or not update.poll_id == self.poll.poll_id:
             return
 
+        if not update.positions:
+            logger.debug("Got poll vote without positions, ignoring")
+            return
+
         correct = update.positions[0] == self.poll.correct_index
         self.poll.answers.append(correct)
 
