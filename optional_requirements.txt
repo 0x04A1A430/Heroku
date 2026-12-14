@@ -1,5 +1,5 @@
-cryptg
-moviepy
-python-ffmpeg
-bs4
-uvloop
+cryptg==0.6.1
+moviepy==2.2.1
+python-ffmpeg==2.0.12
+bs4==4.15.0
+uvloop==0.24.0
