@@ -132,7 +132,9 @@ class Help(loader.Module):
     def find_aliases(self, command: str) -> list:
         """Find aliases for command"""
         aliases = []
-        _command = self.allmodules.commands[command]
+        _command = self.allmodules.commands.get(command)
+        if not _command:
+            return []
         if getattr(_command, "alias", None) and not (
             aliases := getattr(_command, "aliases", None)
         ):
@@ -144,7 +146,7 @@ class Help(loader.Module):
         exact = True
         if not (module := self.lookup(args)):
             if method := self.allmodules.dispatch(
-                args.lower().strip(self.get_prefix())
+                args.lower().removeprefix(self.get_prefix())
             )[1]:
                 module = method.__self__
             else:

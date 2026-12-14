@@ -11,6 +11,7 @@
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -247,8 +248,18 @@ class HerokuWebMod(loader.Module):
         session.save()
         await client.disconnect()
 
-    def _switch_loaded_modules(self, old_id: int, new_id: int, suffix: int) -> list:
-        moved = []
+    def _switch_loaded_modules(
+        self,
+        old_id: int,
+        new_id: int,
+        suffix: int,
+        moved: list | None = None,
+    ) -> list:
+        # The list is filled in incrementally, so a failure in the middle of
+        # the migration still leaves a rollback plan for already moved files
+        if moved is None:
+            moved = []
+
         for path in LOADED_MODULES_PATH.glob(f"*_{old_id}.py"):
             target = path.with_name(
                 path.name.removesuffix(f"_{old_id}.py") + f"_{new_id}.py"
@@ -314,7 +325,7 @@ class HerokuWebMod(loader.Module):
 
             await self._copy_switch_db(new_id, db_data)
             await self._save_switch_session(client, new_id)
-            moved_modules = self._switch_loaded_modules(old_id, new_id, suffix)
+            self._switch_loaded_modules(old_id, new_id, suffix, moved_modules)
         except Exception:
             logger.exception("Account switch migration failed")
             if redis:
@@ -357,11 +368,17 @@ class HerokuWebMod(loader.Module):
                 restart()
         except Exception as e:
             logger.exception("Failed to finish inline login")
+            await self._disconnect_client(client)
             await utils.answer(
                 call,
                 self.strings["switch_failed"].format(utils.escape_html(str(e))),
                 reply_markup={"text": self.strings["btn_no"], "action": "close"},
             )
+
+    @staticmethod
+    async def _disconnect_client(client) -> None:
+        with contextlib.suppress(Exception):
+            await client.disconnect()
 
     async def inline_phone_handler(self, call, data, user, is_switch: bool = False):
         register_secret(data)
@@ -372,8 +389,10 @@ class HerokuWebMod(loader.Module):
         client = self._get_client()
 
         await client.connect()
+        keep_client = False
         try:
             await client.send_code_request(phone)
+            keep_client = True
         except FloodWaitError as e:
             await utils.answer(
                 call,
@@ -384,6 +403,9 @@ class HerokuWebMod(loader.Module):
         except PhoneNumberInvalidError:
             await self._inline_login(call, user, after_fail=True, is_switch=is_switch)
             return
+        finally:
+            if not keep_client:
+                await self._disconnect_client(client)
 
         reply_markup = {
             "text": self.strings["enter_code"],
@@ -437,9 +459,12 @@ class HerokuWebMod(loader.Module):
             )
             return
 
+        keep_client = False
         try:
             await client.sign_in(phone, code=data)
+            keep_client = True
         except SessionPasswordNeededError:
+            keep_client = True
             reply_markup = [
                 {
                     "text": self.strings["enter_2fa"],
@@ -476,6 +501,7 @@ class HerokuWebMod(loader.Module):
             )
             return
         except PhoneCodeInvalidError:
+            keep_client = True
             await utils.answer(
                 call,
                 self.strings["invalid_code"],
@@ -490,6 +516,9 @@ class HerokuWebMod(loader.Module):
                 reply_markup={"text": self.strings["btn_no"], "action": "close"},
             )
             return
+        finally:
+            if not keep_client:
+                await self._disconnect_client(client)
 
         asyncio.ensure_future(self.schedule_restart(call, client, is_switch=is_switch))
 
@@ -552,9 +581,12 @@ class HerokuWebMod(loader.Module):
             )
             return
 
+        keep_client = False
         try:
             await client.sign_in(phone, password=data)
+            keep_client = True
         except PasswordHashInvalidError:
+            keep_client = True
             await utils.answer(
                 call,
                 self.strings["invalid_password"],
@@ -569,5 +601,8 @@ class HerokuWebMod(loader.Module):
                 reply_markup={"text": self.strings["btn_no"], "action": "close"},
             )
             return
+        finally:
+            if not keep_client:
+                await self._disconnect_client(client)
 
         asyncio.ensure_future(self.schedule_restart(call, client, is_switch=is_switch))

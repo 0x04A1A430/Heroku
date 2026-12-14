@@ -85,10 +85,13 @@ class LocalStorage:
 
         path = self._get_path(repo, module_name)
         previous_size = os.path.getsize(path) if os.path.isfile(path) else 0
+        # Take the snapshot *before* writing, otherwise a not-yet-initialized
+        # cache is computed from disk *after* the write and counted twice
+        total_size = self._total_size
 
         private_write(path, module_code)
 
-        self._tracked_total_size = self._total_size + size - previous_size
+        self._tracked_total_size = total_size + size - previous_size
         logger.debug("Saved module %s from %s to local cache.", module_name, repo)
 
     def fetch(self, repo: str, module_name: str) -> str | None:

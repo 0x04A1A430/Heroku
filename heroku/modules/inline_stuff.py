@@ -10,6 +10,7 @@
 # You can redistribute it and/or modify it under the terms of the GNU AGPLv3
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
+import logging
 import re
 import string
 import random
@@ -18,6 +19,8 @@ from herokutl.tl.types import Message
 
 from .. import loader, utils
 from ..inline.types import BotInlineMessage, InlineCall
+
+logger = logging.getLogger(__name__)
 
 
 @loader.tds
@@ -40,7 +43,20 @@ class InlineStuff(loader.Module):
         if message.via_bot_id != self.inline.bot_id:
             return
 
-        id_ = re.search(r"#id: ([a-zA-Z0-9]+)", message.raw_text)[1]
+        if not (match := re.search(r"#id: ([a-zA-Z0-9]+)", message.raw_text or "")):
+            return
+
+        id_ = match[1]
+
+        # Gallery could already be expired / unloaded, so the entry may be gone
+        if not (gallery := self.inline._custom_map.get(id_)):
+            logger.debug("Gallery %s is not in _custom_map anymore", id_)
+            return
+
+        handler = gallery.get("handler")
+        if not handler:
+            logger.debug("Gallery %s has no handler", id_)
+            return
 
         await message.delete()
 
@@ -48,12 +64,10 @@ class InlineStuff(loader.Module):
 
         await self.inline.gallery(
             message=m,
-            next_handler=self.inline._custom_map[id_]["handler"],
-            caption=self.inline._custom_map[id_].get("caption", ""),
-            force_me=self.inline._custom_map[id_].get("force_me", False),
-            disable_security=self.inline._custom_map[id_].get(
-                "disable_security", False
-            ),
+            next_handler=handler,
+            caption=gallery.get("caption", ""),
+            force_me=gallery.get("force_me", False),
+            disable_security=gallery.get("disable_security", False),
             silent=True,
         )
 

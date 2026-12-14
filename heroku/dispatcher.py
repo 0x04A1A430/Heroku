@@ -49,7 +49,7 @@ def _decrement_ratelimit(delay, data, key, severity):
     def inner():
         data[key] = max(0, data[key] - severity)
 
-    asyncio.get_event_loop().call_later(delay, inner)
+    asyncio.get_running_loop().call_later(delay, inner)
 
 
 class CommandDispatcher:
@@ -105,8 +105,6 @@ class CommandDispatcher:
             self._ratelimit_storage_user[message.sender_id] = user
             if user > self._ratelimit_max_user:
                 ret = False
-            else:
-                self._ratelimit_storage_chat[message.chat_id] = chat
 
             _decrement_ratelimit(
                 self._ratelimit_max_user * severity,
@@ -120,6 +118,9 @@ class CommandDispatcher:
             )
 
         chat += severity
+        # Store chat counter unconditionally, otherwise the accumulated
+        # severity gets lost and ratelimits are never applied for chats
+        self._ratelimit_storage_chat[message.chat_id] = chat
 
         if chat > self._ratelimit_max_chat:
             ret = False
@@ -604,6 +605,7 @@ class CommandDispatcher:
             whitelist_chats and chat_id not in whitelist_chats
         ):
             logger.debug("Message is blocklisted")
+            return
 
         for func in self._modules.watchers:
             bl = self._db.get(main.__name__, "disabled_watchers", {})

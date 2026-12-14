@@ -86,7 +86,7 @@ class HerokuInfoMod(loader.Module):
             import psutil
 
             return f"{psutil.cpu_count(logical=False)} ({psutil.cpu_count()}) core(-s); {psutil.cpu_percent()}% total"
-        except PermissionError:
+        except (PermissionError, ImportError):
             return None
         except Exception:
             logger.exception("Unsupported placeholder")
@@ -97,7 +97,7 @@ class HerokuInfoMod(loader.Module):
             import psutil
 
             return f"{psutil.cpu_percent(interval=None):.2f}"
-        except PermissionError:
+        except (PermissionError, ImportError):
             return ""
         except Exception:
             logger.exception("Unsupported placeholder")
@@ -108,21 +108,36 @@ class HerokuInfoMod(loader.Module):
             with open("/etc/os-release") as f:
                 for line in f:
                     if line.startswith("PRETTY_NAME"):
-                        return line.split("=")[1].strip().strip('"')
-        except FileNotFoundError:
-            return self.strings["non_detectable"]
+                        value = line.split("=", 1)[1].strip().strip('"')
+                        if value:
+                            return utils.escape_html(value)
+        except OSError:
+            pass
+
+        return self.strings["non_detectable"]
 
     def _get_ram_usage(self):
-        import psutil
+        try:
+            import psutil
+        except Exception:
+            logger.exception("Unsupported placeholder")
+            return ""
 
-        process = psutil.Process()
-        memory = process.memory_info().rss
-        for child in process.children(recursive=True):
-            try:
-                memory += child.memory_info().rss
-            except psutil.NoSuchProcess:
-                continue
-        return f"{round(memory / 2**20, 1)} MB"
+        try:
+            process = psutil.Process()
+            memory = process.memory_info().rss
+            for child in process.children(recursive=True):
+                try:
+                    memory += child.memory_info().rss
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    continue
+
+            return f"{round(memory / 2**20, 1)} MB"
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return ""
+        except Exception:
+            logger.exception("Unsupported placeholder")
+            return ""
 
     def _get_update_status(self):
         try:
@@ -184,12 +199,12 @@ class HerokuInfoMod(loader.Module):
             "cpu_usage": self._get_cpu_usage,
             "ram_usage": self._get_ram_usage,
             "branch": lambda: version.branch,
-            "hostname": lib_platform.node,
-            "user": getpass.getuser,
+            "hostname": lambda: utils.escape_html(lib_platform.node()),
+            "user": lambda: utils.escape_html(getpass.getuser()),
             "os": self._get_os_name,
-            "kernel": lib_platform.release,
+            "kernel": lambda: utils.escape_html(lib_platform.release()),
             "htl_ver": lambda: herokutl.__version__,
-            "git_status": utils.get_git_status,
+            "git_status": lambda: utils.escape_html(utils.get_git_status()),
             "cpu": self._get_cpu_info,
             "img": lambda: (
                 f'<img src="{utils.escape_html(str(self.config["banner_url"]))}"/>'

@@ -25,7 +25,8 @@ from pathlib import Path
 
 from herokutl.tl.types import Message
 
-from .. import loader, utils
+from .. import loader, security, utils
+from .._internal import private_write
 from ..inline.types import BotInlineCall
 
 logger = logging.getLogger(__name__)
@@ -204,6 +205,152 @@ class HerokuBackupMod(loader.Module):
             logger.exception("HerokuBackup failed")
             await asyncio.sleep(60)
 
+    @staticmethod
+    def _validate_mods_payload(db_mods) -> dict:
+        if not isinstance(db_mods, dict):
+            raise ValueError("Invalid modules backup: db_mods.json is not an object")
+
+        validated = {}
+        for name, url in db_mods.items():
+            if not isinstance(name, str) or not isinstance(url, str):
+                raise ValueError(
+                    "Invalid modules backup: db_mods.json must contain only strings"
+                )
+
+            if not utils.check_url(url):
+                logger.warning(
+                    "Skipping module %s from backup: unsupported link format", name
+                )
+                continue
+
+            validated[name] = url
+
+        return validated
+
+    @classmethod
+    def _read_backup(cls, file: bytes) -> tuple[dict, dict, list[tuple[str, bytes]]]:
+        """Read and validate a `.backup` archive before anything is applied"""
+        with zipfile.ZipFile(io.BytesIO(file)) as zf:
+            with zf.open("db.json") as f:
+                db_data = orjson.loads(f.read().decode())
+
+            if not isinstance(db_data, dict):
+                raise ValueError("Invalid database backup: db.json is not an object")
+
+            with zf.open("mods.zip") as modzip_bytes:
+                with zipfile.ZipFile(io.BytesIO(modzip_bytes.read())) as modzip:
+                    with modzip.open("db_mods.json") as modules:
+                        db_mods = cls._validate_mods_payload(
+                            orjson.loads(modules.read().decode())
+                        )
+
+                    files = [
+                        (Path(name).name, modzip.read(name))
+                        for name in modzip.namelist()
+                        if name != "db_mods.json" and Path(name).name.endswith(".py")
+                    ]
+
+        return db_data, db_mods, files
+
+    def _backup_current_db(self) -> None:
+        """Save a copy of the current database before overwriting it"""
+        db_file = getattr(self._db, "_db_file", None)
+        if db_file is None:
+            logger.warning("Database path is unknown, can't save a restore backup")
+            return
+
+        path = Path(db_file)
+        backup = path.with_name(
+            f"{path.name}.bak-{datetime.datetime.now():%d-%m-%Y-%H-%M-%S}"
+        )
+
+        try:
+            private_write(
+                backup,
+                orjson.dumps(
+                    self._db,
+                    option=orjson.OPT_INDENT_2 | orjson.OPT_NON_STR_KEYS,
+                ),
+            )
+        except Exception as e:
+            raise RuntimeError(
+                "Failed to create database backup before restore"
+            ) from e
+
+        logger.info("Pre-restore database backup saved to %s", backup.name)
+
+    def _sync_security_state(self) -> None:
+        """Mirror restored security lists into already initialized pointers"""
+        security_manager = getattr(
+            getattr(self._client, "dispatcher", None), "security", None
+        )
+
+        if security_manager is None:
+            return
+
+        with contextlib.suppress(Exception):
+            security_manager.owner.data = [self.tg_id]
+
+        with contextlib.suppress(Exception):
+            security_manager.all_users.data = [
+                user for user in security_manager.all_users if user == self.tg_id
+            ] or [self.tg_id]
+
+    def _apply_db_restore(self, db_data: dict) -> None:
+        if not self._db.process_db_autofix(db_data):
+            raise RuntimeError("Attempted to restore broken database")
+
+        self._backup_current_db()
+
+        inline_data = db_data.setdefault("heroku.inline", {})
+        if not isinstance(inline_data, dict):
+            inline_data = {}
+            db_data["heroku.inline"] = inline_data
+
+        # Credentials of the current session must survive the restore,
+        # otherwise the inline bot stops working
+        for key in ("bot_token", "bot_id"):
+            current = None
+            with contextlib.suppress(Exception):
+                current = self._db._get_raw("heroku.inline", key, None)
+
+            if current:
+                inline_data[key] = current
+            else:
+                inline_data.pop(key, None)
+
+        security_data = db_data.setdefault(security.__name__, {})
+        if not isinstance(security_data, dict):
+            security_data = {}
+            db_data[security.__name__] = security_data
+
+        # Only the current account may stay the owner of the restored database
+        security_data["owner"] = [self.tg_id]
+
+        all_users = security_data.get("all_users")
+        if not isinstance(all_users, list):
+            all_users = []
+
+        security_data["all_users"] = [
+            user for user in all_users if user == self.tg_id
+        ] or [self.tg_id]
+
+        self._db.clear()
+        self._db.update(db_data)
+        self._db.save()
+
+        self._sync_security_state()
+
+    def _apply_mods_restore(self, db_mods: dict, files: list[tuple[str, bytes]]) -> None:
+        # `db_mods` is already validated by `_read_backup`
+        if db_mods:
+            self.lookup("LoaderMod").set("loaded_modules", db_mods)
+        else:
+            logger.warning("Backup contains no valid modules to restore")
+
+        for name, content in files:
+            (loader.LOADED_MODULES_PATH / Path(name).name).write_bytes(content)
+
     @loader.callback_handler()
     async def restore(self, call: BotInlineCall):
         if not call.data.startswith("heroku/backupall/restore"):
@@ -227,46 +374,28 @@ class HerokuBackupMod(loader.Module):
                 )
             )[0].download_media(bytes)
 
-            zipfile_bytes = io.BytesIO(file)
-            with zipfile.ZipFile(zipfile_bytes) as zf:
-                with zf.open("db.json") as f:
-                    db_data = orjson.loads(f.read().decode())
-
-                with contextlib.suppress(KeyError):
-                    db_data["heroku.inline"].pop("bot_token")
-
-                if not self._db.process_db_autofix(db_data):
-                    raise RuntimeError("Attempted to restore broken database")
-
-                self._db.clear()
-                self._db.update(**db_data)
-                self._db.save()
-
-                with zf.open("mods.zip") as modzip_bytes:
-                    with zipfile.ZipFile(io.BytesIO(modzip_bytes.read())) as modzip:
-                        with modzip.open("db_mods.json", "r") as modules:
-                            db_mods = orjson.loads(modules.read().decode())
-                            if isinstance(db_mods, dict):
-                                self.lookup("LoaderMod").set("loaded_modules", db_mods)
-
-                        for name in modzip.namelist():
-                            if name == "db_mods.json" or not Path(name).name.endswith(
-                                ".py"
-                            ):
-                                continue
-
-                            path = loader.LOADED_MODULES_PATH / Path(name).name
-                            with modzip.open(name, "r") as module:
-                                path.write_bytes(module.read())
-
-            await self.inline.bot(
-                call.answer(self.strings["all_restored_bot"], show_alert=True)
-            )
-            await self.invoke("restart", "-f", peer=call.message.chat.id)
+            db_data, db_mods, files = self._read_backup(file)
+            self._apply_db_restore(db_data)
+            self._apply_mods_restore(db_mods, files)
         except Exception:
             logger.exception("Restore from backupall failed")
             await self.inline.bot(
                 call.answer(self.strings["reply_to_file"], show_alert=True)
+            )
+            return
+
+        await self.inline.bot(
+            call.answer(self.strings["all_restored_bot"], show_alert=True)
+        )
+
+        try:
+            await self.invoke("restart", "-f", peer=call.message.chat.id)
+        except Exception:
+            logger.exception("Restart after backupall restore failed")
+            await utils.answer(
+                call,
+                f"{self.strings['all_restored']}\n\n"
+                "<b>Failed to restart automatically, please restart manually</b>",
             )
 
     def _convert(self, backup):
@@ -378,15 +507,28 @@ class HerokuBackupMod(loader.Module):
         with contextlib.suppress(KeyError):
             decoded_text["heroku.inline"].pop("bot_token")
 
-        if not self._db.process_db_autofix(decoded_text):
-            raise RuntimeError("Attempted to restore broken database")
-
-        self._db.clear()
-        self._db.update(**decoded_text)
-        self._db.save()
+        try:
+            self._apply_db_restore(decoded_text)
+        except Exception:
+            logger.exception("Database restore failed")
+            await utils.answer(
+                message,
+                "<tg-emoji emoji-id=5121063440311386962>❌</tg-emoji>"
+                " <b>Failed to restore database, check logs for details</b>",
+            )
+            return
 
         await utils.answer(message, self.strings["db_restored"])
-        await self.invoke("restart", "-f", peer=message.peer_id)
+
+        try:
+            await self.invoke("restart", "-f", peer=message.peer_id)
+        except Exception:
+            logger.exception("Restart after database restore failed")
+            await utils.answer(
+                message,
+                f"{self.strings['db_restored']}\n\n"
+                "<b>Failed to restart automatically, please restart manually</b>",
+            )
 
     @loader.command()
     async def backupmods(self, message: Message):
@@ -576,41 +718,22 @@ class HerokuBackupMod(loader.Module):
         status_message = await utils.answer(message, self.strings["restoring_backup"])
         file = await reply.download_media(bytes)
         try:
-            zipfile_bytes = io.BytesIO(file)
-            with zipfile.ZipFile(zipfile_bytes) as zf:
-                with zf.open("db.json") as f:
-                    db_data = orjson.loads(f.read().decode())
-
-                with contextlib.suppress(KeyError):
-                    db_data["heroku.inline"].pop("bot_token")
-
-                if not self._db.process_db_autofix(db_data):
-                    raise RuntimeError("Attempted to restore broken database")
-
-                self._db.clear()
-                self._db.update(**db_data)
-                self._db.save()
-
-                with zf.open("mods.zip") as modzip_bytes:
-                    with zipfile.ZipFile(io.BytesIO(modzip_bytes.read())) as modzip:
-                        with modzip.open("db_mods.json", "r") as modules:
-                            db_mods = orjson.loads(modules.read().decode())
-                            if isinstance(db_mods, dict):
-                                self.lookup("LoaderMod").set("loaded_modules", db_mods)
-
-                        for name in modzip.namelist():
-                            if name == "db_mods.json" or not Path(name).name.endswith(
-                                ".py"
-                            ):
-                                continue
-
-                            path = loader.LOADED_MODULES_PATH / Path(name).name
-                            with modzip.open(name, "r") as module:
-                                path.write_bytes(module.read())
+            db_data, db_mods, files = self._read_backup(file)
+            self._apply_db_restore(db_data)
+            self._apply_mods_restore(db_mods, files)
         except Exception:
             logger.exception("Restore all failed")
             await utils.answer(status_message, self.strings["reply_to_file"])
             return
 
         await utils.answer(status_message, self.strings["all_restored"])
-        await self.invoke("restart", "-f", peer=message.peer_id)
+
+        try:
+            await self.invoke("restart", "-f", peer=message.peer_id)
+        except Exception:
+            logger.exception("Restart after restore all failed")
+            await utils.answer(
+                status_message,
+                f"{self.strings['all_restored']}\n\n"
+                "<b>Failed to restart automatically, please restart manually</b>",
+            )

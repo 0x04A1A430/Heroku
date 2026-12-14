@@ -199,7 +199,9 @@ class HerokuConfigMod(loader.Module):
             self.lookup(mod).config[option] = query
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -283,7 +285,9 @@ class HerokuConfigMod(loader.Module):
             self.lookup(mod).config[option] = value
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -419,7 +423,9 @@ class HerokuConfigMod(loader.Module):
             self.lookup(mod).config[option] = self.lookup(mod).config[option] + query
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -484,12 +490,13 @@ class HerokuConfigMod(loader.Module):
 
             if old_config_len == len(self.lookup(mod).config[option]):
                 raise loader.validators.ValidationError(
-                    f"Nothing from passed value ({self.prep_value(query)}) is not in"
-                    " target list"
+                    f"Nothing from passed value ({query}) is not in target list"
                 )
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -607,7 +614,9 @@ class HerokuConfigMod(loader.Module):
             self.lookup(mod).config[option] = value
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -653,15 +662,21 @@ class HerokuConfigMod(loader.Module):
         obj_type: bool | str = False,
     ):
         try:
-            if value in self.lookup(mod).config._config[option].value:
-                self.lookup(mod).config._config[option].value.remove(value)
-            else:
-                self.lookup(mod).config._config[option].value += [value]
+            current = list(self.lookup(mod).config[option] or [])
+            # Assign the new list instead of mutating it in place, otherwise
+            # the change is not marked for saving and is lost on restart
+            new_value = (
+                [item for item in current if item != value]
+                if value in current
+                else [*current, value]
+            )
 
-            self.lookup(mod).config.reload()
+            self.lookup(mod).config[option] = new_value
         except loader.validators.ValidationError as e:
             await call.edit(
-                self.strings["validation_error"].format(e.args[0]),
+                self.strings["validation_error"].format(
+                    utils.escape_html(str(e.args[0]))
+                ),
                 reply_markup={
                     "text": self.strings["try_again"],
                     "callback": self.inline__configure_option,
@@ -1663,7 +1678,10 @@ class HerokuConfigMod(loader.Module):
                 instance.config[option] = value
             except loader.validators.ValidationError as e:
                 await utils.answer(
-                    message, self.strings["validation_error"].format(e.args[0])
+                    message,
+                    self.strings["validation_error"].format(
+                        utils.escape_html(str(e.args[0]))
+                    ),
                 )
                 return
 
@@ -1684,7 +1702,10 @@ class HerokuConfigMod(loader.Module):
                 instance.config[option] = value
             except loader.validators.ValidationError as e:
                 await utils.answer(
-                    message, self.strings["validation_error"].format(e.args[0])
+                    message,
+                    self.strings["validation_error"].format(
+                        utils.escape_html(str(e.args[0]))
+                    ),
                 )
                 return
 

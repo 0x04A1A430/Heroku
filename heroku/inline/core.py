@@ -332,37 +332,52 @@ class InlineManager(
         if result is not True:
             return result
 
-        _folders = await self._client(GetDialogFiltersRequest())
-        for folder in _folders.filters:
-            if getattr(folder, "title", None) == "Heroku":
-                if any(
-                    [
-                        isinstance(peer, InputPeerUser) and peer.user_id == self.bot_id
-                        for peer in folder.include_peer
-                    ]
-                ):
-                    break
+        try:
+            _folders = await self._client(GetDialogFiltersRequest())
+        except Exception:
+            _folders = None
 
-                pinned = [await self._client.get_input_entity(self.bot_id)]
-                include = folder.include_peers
-                exclude = folder.exclude_peers
-                emoticon = folder.emoticon
-                color = folder.color
+        for folder in getattr(_folders, "filters", []) or []:
+            title = getattr(folder, "title", None)
+            title_text = getattr(title, "text", title)
+            if title_text != "Heroku":
+                continue
 
+            include = list(getattr(folder, "include_peers", []) or [])
+            if any(
+                isinstance(peer, InputPeerUser) and getattr(peer, "user_id", None) == self.bot_id
+                for peer in include
+            ):
+                break
+
+            try:
+                pinned = list(getattr(folder, "pinned_peers", []) or [])
+                pinned.append(await self._client.get_input_entity(self.bot_id))
                 await self._client(
                     UpdateDialogFilterRequest(
                         folder.id,
                         DialogFilter(
                             folder.id,
+                            title=title,
                             pinned_peers=pinned,
                             include_peers=include,
-                            exclude_peers=exclude,
-                            emoticon=emoticon,
-                            color=color,
+                            exclude_peers=list(getattr(folder, "exclude_peers", []) or []),
+                            contacts=getattr(folder, "contacts", None),
+                            non_contacts=getattr(folder, "non_contacts", None),
+                            groups=getattr(folder, "groups", None),
+                            broadcasts=getattr(folder, "broadcasts", None),
+                            bots=getattr(folder, "bots", None),
+                            exclude_muted=getattr(folder, "exclude_muted", None),
+                            exclude_read=getattr(folder, "exclude_read", None),
+                            exclude_archived=getattr(folder, "exclude_archived", None),
+                            emoticon=getattr(folder, "emoticon", None),
+                            color=getattr(folder, "color", None),
                         ),
                     )
                 )
-                break
+            except Exception:
+                logger.exception("Не удалось добавить бота в папку Heroku")
+            break
 
         self._cleaner_task = asyncio.ensure_future(self._cleaner())
 

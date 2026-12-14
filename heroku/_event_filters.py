@@ -1,5 +1,7 @@
+import contextlib
 import re
 
+import herokutl
 from herokutl.tl.types import Message
 
 
@@ -47,6 +49,37 @@ ALL_TAGS = [
     "alias",
     "aliases",
 ]
+
+
+def _raw_chat_id(value: int) -> int:
+    """Convert a marked chat/channel id (`-100…`, `-…`) to the raw id format"""
+    value = int(value)
+    if str(value).startswith("-100"):
+        return int(str(value)[4:])
+
+    return abs(value)
+
+
+def _chat_id_matches(m, expected, get_chat_id) -> bool:
+    """
+    Compare `chat_id` tag with the message chat in a single format.
+
+    Raw ids (`get_chat_id` strips the channel mark) and marked peer ids
+    (`get_peer_id`) are both accepted, because modules are written with
+    different variants of the same chat id.
+    """
+    try:
+        expected = int(expected)
+    except (TypeError, ValueError):
+        return False
+
+    if get_chat_id(m) == _raw_chat_id(expected):
+        return True
+
+    with contextlib.suppress(Exception):
+        return herokutl.utils.get_peer_id(m.peer_id) == expected
+
+    return False
 
 
 def find_failed_tag(m, func, *, mime_type, get_chat_id):
@@ -107,12 +140,7 @@ def find_failed_tag(m, func, *, mime_type, get_chat_id):
         "contains": lambda: isinstance(m, Message) and func.contains in m.raw_text,
         "filter": lambda: callable(func.filter) and func.filter(m),
         "from_id": lambda: getattr(m, "sender_id", None) == func.from_id,
-        "chat_id": lambda: get_chat_id(m)
-        == (
-            func.chat_id
-            if not str(func.chat_id).startswith("-100")
-            else int(str(func.chat_id)[4:])
-        ),
+        "chat_id": lambda: _chat_id_matches(m, func.chat_id, get_chat_id),
         "regex": lambda: (
             isinstance(m, Message) and re.search(func.regex, m.raw_text)
         ),

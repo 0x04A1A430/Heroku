@@ -373,8 +373,9 @@ class BaseSerializingMiddlewareDict:
         del self._pointer[key]
 
     def __iter__(self) -> typing.Iterator[typing.Any]:
-        for key, value in self._pointer.items():
-            yield (key, self.deserialize(value))
+        # Dict-like iteration must yield keys, not `(key, value)` pairs,
+        # otherwise `dict(middleware)` and `for key in middleware` break
+        return iter(self._pointer)
 
     def __len__(self) -> int:
         return len(self._pointer)

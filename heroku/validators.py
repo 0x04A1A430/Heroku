@@ -698,7 +698,7 @@ class NoneType(Validator):
 
     @staticmethod
     def _validate(value: ConfigAllowedTypes, /) -> None:
-        if not value:
+        if value is not None:
             raise ValidationError(f"Passed value ({value}) is not None")
 
         return None
@@ -822,13 +822,13 @@ class EntityLike(RegExp):
         regex: str,
         flags: re.RegexFlag | None,
     ) -> str | int:
-        value = super()._validate(value, regex=regex, flags=flags)
+        value = RegExp._validate(value, regex=regex, flags=flags)
 
-        if value.isdigit():
+        if value.lstrip("-").isdigit():
             if value.startswith("-100"):
                 value = value[4:]
 
-            value = int(value)
+            return int(value)
 
         if value.startswith("https://t.me/"):
             value = value.split("https://t.me/")[1]

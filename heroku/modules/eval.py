@@ -44,22 +44,76 @@ class Evaluator(loader.Module):
         Proxy class to protect sensitive DB fields from eval
         """
 
+        __slots__ = ("_db",)
+
         def __init__(self, original_db):
-            self._db = original_db
+            object.__setattr__(self, "_db", original_db)
 
-        def __getattr__(self, name):
-            return getattr(self._db, name)
+        def __getattribute__(self, name: str) -> typing.Any:
+            if name == "_db":
+                raise AttributeError(
+                    "Access to the underlying database object is restricted"
+                )
 
-        def __getitem__(self, item):
-            return self._db[item]
+            return object.__getattribute__(self, name)
 
-        def set(self, *args, **kwargs):
+        def __setattr__(self, name: str, value: typing.Any) -> None:
+            raise AttributeError("SecureDB proxy is read-only")
+
+        def __delattr__(self, name: str) -> None:
+            raise AttributeError("SecureDB proxy is read-only")
+
+        def __getattr__(self, name: str) -> typing.Any:
+            if name.startswith("_"):
+                raise AttributeError(
+                    "Access to the underlying database internals is restricted"
+                )
+
+            return getattr(object.__getattribute__(self, "_db"), name)
+
+        def __getitem__(self, item: str) -> typing.Any:
+            return object.__getattribute__(self, "_db")[item]
+
+        def __contains__(self, item: str) -> bool:
+            return item in object.__getattribute__(self, "_db")
+
+        def set(self, *args, **kwargs) -> typing.Any:
             if len(args) >= 2 and args[0] == "heroku.security" and args[1] == "owner":
                 raise ValueError(
                     "⚠️ Security Protection: You cannot change the bot owner via evaluator."
                 )
 
-            return self._db.set(*args, **kwargs)
+            return object.__getattribute__(self, "_db").set(*args, **kwargs)
+
+    class _SecureModule:
+        """
+        Proxy class that hides module internals, so the real DB object
+        can't be reached from eval via `self`
+        """
+
+        __slots__ = ("_module", "_sdb")
+
+        def __init__(self, module: typing.Any, db: typing.Any):
+            object.__setattr__(self, "_module", module)
+            object.__setattr__(self, "_sdb", db)
+
+        def __getattribute__(self, name: str) -> typing.Any:
+            if name in {"_module", "_sdb"}:
+                raise AttributeError("Access to the module internals is restricted")
+
+            if name in {"db", "_db"}:
+                return object.__getattribute__(self, "_sdb")
+
+            return getattr(object.__getattribute__(self, "_module"), name)
+
+        def __setattr__(self, name: str, value: typing.Any) -> None:
+            if name in {"db", "_db", "_module", "_sdb"}:
+                raise AttributeError("Module proxy is read-only")
+
+            setattr(object.__getattribute__(self, "_module"), name, value)
+
+        def __delattr__(self, name: str) -> None:
+            delattr(object.__getattribute__(self, "_module"), name)
 
     @loader.command(alias="eval")
     async def e(self, message: Message):
@@ -186,6 +240,11 @@ class Evaluator(loader.Module):
             return
 
         code = utils.get_args_raw(message)
+        reply = await message.get_reply_message()
+
+        if not code and reply and reply.text:
+            code = reply.message
+
         message = await utils.answer(message, self.strings["compiling"])
         error = False
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -194,20 +253,24 @@ class Evaluator(loader.Module):
                 f.write(code)
 
             try:
-                result = subprocess.check_output(
+                # stderr must be kept apart from stdout: otherwise any warning
+                # makes the compiler "produce output" and the binary is never run
+                compiled = subprocess.run(
                     ["gcc" if c else "g++", "-o", "code", "code.cpp"],
                     cwd=tmpdir,
-                    stderr=subprocess.STDOUT,
+                    capture_output=True,
                     timeout=30,
-                ).decode()
-            except subprocess.CalledProcessError as e:
-                result = e.output.decode()
-                error = True
+                    check=False,
+                )
+                if compiled.returncode != 0:
+                    result = (compiled.stderr or compiled.stdout).decode()
+                    result = result or "Compilation failed"
+                    error = True
             except subprocess.TimeoutExpired:
                 result = "Compilation timeout"
                 error = True
 
-            if not result:
+            if not error:
                 try:
                     result = subprocess.check_output(
                         ["./code"],
@@ -447,27 +510,39 @@ class Evaluator(loader.Module):
 
     def censor(self, ret: str) -> str:
         ret = redact(ret)
-        ret = ret.replace(str(self._client.heroku_me.phone), "&lt;phone&gt;")
+
+        def hide(value: typing.Any, placeholder: str) -> str:
+            # Empty/None value would turn str.replace() into a "insert between
+            # every character" operation, so skip it entirely
+            secret = "" if value is None else str(value)
+            if not secret:
+                return ret
+
+            return ret.replace(secret, placeholder)
+
+        ret = hide(
+            getattr(getattr(self._client, "heroku_me", None), "phone", None),
+            "&lt;phone&gt;",
+        )
 
         if redis := os.environ.get("REDIS_URL") or main.get_config_key("redis_uri"):
-            ret = ret.replace(redis, f'redis://{"*" * 26}')
+            ret = hide(redis, f'redis://{"*" * 26}')
 
         if db := os.environ.get("DATABASE_URL") or main.get_config_key("db_uri"):
-            ret = ret.replace(db, f'postgresql://{"*" * 26}')
+            ret = hide(db, f'postgresql://{"*" * 26}')
 
         if btoken := self._db.get("heroku.inline", "bot_token", False):
-            ret = ret.replace(
-                btoken,
-                f'{btoken.split(":")[0]}:{"*" * 26}',
-            )
+            bot_id = str(btoken).split(":")[0]
+            ret = hide(btoken, f'{bot_id}:{"*" * 26}')
 
         if (lm := self.lookup("LoaderMod")) and (htoken := lm.get("token", False)):
-            ret = ret.replace(htoken, f'eugeo_{"*" * 26}')
+            ret = hide(htoken, f'eugeo_{"*" * 26}')
 
-        ret = ret.replace(
-            StringSession.save(self._client.session),
-            "StringSession(**************************)",
-        )
+        with contextlib.suppress(Exception):
+            ret = hide(
+                StringSession.save(self._client.session),
+                "StringSession(**************************)",
+            )
 
         return ret
 
@@ -489,7 +564,7 @@ class Evaluator(loader.Module):
             "c": self._client,
             "m": message,
             "lookup": self.lookup,
-            "self": self,
+            "self": self._SecureModule(self, self.db),
             "db": self.db,
             **self.get_sub(herokutl.tl.functions),
             **self.get_sub(herokutl.tl.types),

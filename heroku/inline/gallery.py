@@ -13,6 +13,7 @@
 import asyncio
 import contextlib
 import functools
+import inspect
 import logging
 import os
 import time
@@ -38,6 +39,9 @@ if typing.TYPE_CHECKING:
     from ..inline.core import InlineManager
 
 logger = logging.getLogger(__name__)
+
+# Max time to wait for the inline result to be chosen by the user
+INLINE_CHOSEN_TIMEOUT = 300
 
 
 class ListGalleryHelper:
@@ -312,8 +316,27 @@ class Gallery(InlineUnit):
 
             return await self.gallery(**kwargs)
 
-        await self._units[unit_id]["future"].wait()
-        del self._units[unit_id]["future"]
+        unit = self._units.get(unit_id)
+        if unit is None:
+            return False
+
+        try:
+            await asyncio.wait_for(
+                unit["future"].wait(),
+                timeout=INLINE_CHOSEN_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "Timed out waiting for gallery %s to be chosen by user", unit_id
+            )
+            await self._unload_unit(unit_id)
+            return False
+
+        unit.pop("future", None)
+
+        if unit_id not in self._units:
+            # The unit was unloaded (e.g. by `ttl`) while we were waiting
+            return False
 
         self._units[unit_id]["chat"] = utils.get_chat_id(m)
         self._units[unit_id]["message_id"] = m.id
@@ -345,7 +368,7 @@ class Gallery(InlineUnit):
                 photo_url = callback
             case _ if isinstance(callback, list):
                 photo_url = callback[0]
-            case _ if asyncio.iscoroutinefunction(callback):
+            case _ if inspect.iscoroutinefunction(callback):
                 photo_url = await callback()
             case _ if callable(callback):
                 photo_url = callback()
@@ -383,11 +406,23 @@ class Gallery(InlineUnit):
         if not unit:
             return
 
-        unit["photos"] += [photo_url] if isinstance(photo_url, str) else photo_url
+        if isinstance(photo_url, str):
+            unit["photos"].append(photo_url)
+            loaded = 1
+        elif isinstance(photo_url, list):
+            unit["photos"].extend(photo_url)
+            loaded = len(photo_url)
+        else:
+            # `_call_photo` returns `False` on errors; appending it would corrupt
+            # the photos queue, so just skip this preload attempt
+            logger.debug("Gallery %s: no photo to preload (%r)", unit_id, photo_url)
+            loaded = 0
 
-        if unit.get("preload", False) and len(unit["photos"]) - unit[
-            "current_index"
-        ] < unit.get("preload", False):
+        if (
+            loaded
+            and unit.get("preload", False)
+            and len(unit["photos"]) - unit["current_index"] < unit.get("preload", False)
+        ):
             asyncio.ensure_future(self._load_gallery_photos(unit_id))
 
     async def _gallery_slideshow_loop(
@@ -556,18 +591,19 @@ class Gallery(InlineUnit):
                 await call.answer("No way forward")
                 return
 
-        self._units[unit_id]["current_index"] = page
-        if not isinstance(self._units[unit_id]["next_handler"], ListGalleryHelper):
-            if self._units[unit_id]["current_index"] >= len(
-                self._units[unit_id]["photos"]
-            ):
+        if isinstance(self._units[unit_id]["next_handler"], ListGalleryHelper):
+            self._units[unit_id]["current_index"] = page
+        else:
+            if page >= len(self._units[unit_id]["photos"]):
                 await self._load_gallery_photos(unit_id)
 
-            if self._units[unit_id]["current_index"] >= len(
-                self._units[unit_id]["photos"]
-            ):
+            if page >= len(self._units[unit_id]["photos"]):
                 await call.answer("Can't load next photo")
                 return
+
+            # Only move the pointer after the page is actually available,
+            # otherwise a failed preload leaves `current_index` out of range
+            self._units[unit_id]["current_index"] = page
 
             if (
                 len(self._units[unit_id]["photos"])

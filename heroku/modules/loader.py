@@ -233,7 +233,12 @@ class LoaderMod(loader.Module):
         if await self._check_pass(message):
             return
 
-        if args := utils.get_args(message):
+        args = utils.get_args(message)
+        if isinstance(args, str):
+            # `shlex` may fail to split the input and return a raw string
+            args = [args]
+
+        if args:
             match args:
                 case [single]:
                     args = single
@@ -1725,7 +1730,6 @@ class LoaderMod(loader.Module):
                             low == c
                             or low.startswith(c + ".")
                             or low.startswith(c + "_")
-                            or c in low
                             for c in candidates
                         ):
                             try:
@@ -1809,7 +1813,11 @@ class LoaderMod(loader.Module):
             await utils.answer(message, self.strings["repo_not_exists"])
             return
 
-        self.config["ADDITIONAL_REPOS"].remove(args)
+        # Assign a new list instead of mutating it, otherwise the change is
+        # not marked as dirty and is never saved to the database
+        self.config["ADDITIONAL_REPOS"] = [
+            repo for repo in self.config["ADDITIONAL_REPOS"] if repo != args
+        ]
 
         await utils.answer(message, self.strings["repo_deleted"].format(args))
 
@@ -2147,13 +2155,22 @@ class LoaderMod(loader.Module):
 
             self.update_modules_in_db()
 
-            aliases = {
-                alias: cmd
-                for alias, cmd in self.lookup("settings").get("aliases", {}).items()
-                if self.allmodules.add_alias(alias, *cmd.split(maxsplit=1))
-            }
+            aliases = self.lookup("settings").get("aliases", {})
+            if not isinstance(aliases, dict):
+                aliases = {}
 
-            self.lookup("settings").set("aliases", aliases)
+            skipped_aliases = []
+            for alias, cmd in aliases.items():
+                if not self.allmodules.add_alias(alias, *cmd.split(maxsplit=1)):
+                    skipped_aliases.append(alias)
+
+            if skipped_aliases:
+                # Keep aliases of commands that are not loaded (yet) instead of
+                # permanently dropping them, e.g. when a module failed to load
+                logger.warning(
+                    "Keeping aliases of not loaded commands: %s",
+                    ", ".join(skipped_aliases),
+                )
 
         self.fully_loaded = True
         logger.info(

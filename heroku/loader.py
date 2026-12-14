@@ -15,7 +15,6 @@
 import asyncio
 import builtins
 import contextlib
-import contextvars
 import importlib
 import importlib.machinery
 import importlib.util
@@ -160,33 +159,66 @@ IMPORT_PIP_ALIASES = {
 
 USER_INSTALL = "PIP_TARGET" not in os.environ and "VIRTUAL_ENV" not in os.environ
 
+# ⚠️ Compatibility shim for legacy module imports.
+#
+# Some third-party modules still use `import telethon` / `import hikka` instead
+# of `herokutl` / `heroku`. We cannot rewrite their source, so a thin wrapper
+# around `builtins.__import__` maps those package names. The shim is installed
+# once per process (idempotent via `_heroku_import_shim`) and only touches
+# top-level package names of absolute imports; everything else, including
+# relative imports (`level > 0`), is delegated to the original importer.
+#
+# NOTE: patching `builtins.__import__` is process-wide. It is intentionally kept
+# because removing it would break already installed modules; keep it small and
+# side-effect free.
 native_import = builtins.__import__
-_IMPORT_DEPTH = contextvars.ContextVar("_IMPORT_DEPTH", default=0)
-_MAX_IMPORT_DEPTH = 80
+
+_IMPORT_ALIASES = (
+    ("telethon", "herokutl"),
+    ("hikkatl", "herokutl"),
+    ("hikka", "heroku"),
+)
 
 
-def patched_import(name: str, *args, **kwargs):
-    depth = _IMPORT_DEPTH.get()
-    if depth > _MAX_IMPORT_DEPTH:
-        return native_import(name, *args, **kwargs)
-    token = _IMPORT_DEPTH.set(depth + 1)
-    try:
-        match name:
-            case s if s.startswith("telethon"):
-                return native_import("herokutl" + name[8:], *args, **kwargs)
-            case s if s.startswith("hikkatl"):
-                return native_import("herokutl" + name[7:], *args, **kwargs)
-            case s if s.startswith("hikkalls"):
-                return native_import(name, *args, **kwargs)
-            case s if s.startswith("hikka"):
-                return native_import("heroku" + name[5:], *args, **kwargs)
+def _resolve_import_alias(name: str) -> str | None:
+    """Map legacy package names (`telethon`, `hikka`) to Heroku equivalents"""
+    if not isinstance(name, str):
+        return None
 
-        return native_import(name, *args, **kwargs)
-    finally:
-        _IMPORT_DEPTH.reset(token)
+    for legacy, actual in _IMPORT_ALIASES:
+        if name == legacy:
+            return actual
+
+        if name.startswith(f"{legacy}."):
+            return actual + name[len(legacy) :]
+
+    return None
 
 
-builtins.__import__ = patched_import
+def patched_import(
+    name: str,
+    globals: dict | None = None,
+    locals: dict | None = None,
+    fromlist: tuple = (),
+    level: int = 0,
+):
+    """`__import__` wrapper, resolving legacy package names"""
+    if level == 0 and (target := _resolve_import_alias(name)):
+        return native_import(target, globals, locals, fromlist, level)
+
+    return native_import(name, globals, locals, fromlist, level)
+
+
+def _install_import_shim():
+    """Install the import shim once"""
+    if getattr(builtins.__import__, "_heroku_import_shim", False):
+        return
+
+    patched_import._heroku_import_shim = True
+    builtins.__import__ = patched_import
+
+
+_install_import_shim()
 
 
 class InfiniteLoop:
@@ -308,8 +340,10 @@ en_keys = "`qwertyuiop[]asdfghjkl;'zxcvbnm,./~@#$%^&QWERTYUIOP{}ASDFGHJKL:\"|ZXC
 BASE_DIR = (
     "/data"
     if "DOCKER" in os.environ
-    else os.path.normpath(os.path.join(utils.get_base_dir(), ".."))
+    else os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 )
+
+MODULES_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), MODULES_NAME)
 
 LOADED_MODULES_DIR = os.path.join(BASE_DIR, "loaded_modules")
 MODULES_LANGPACKS_DIR = os.path.join(LOADED_MODULES_DIR, "langpacks")
@@ -325,15 +359,16 @@ def _iter_module_files(
     suffix: str = ".py",
     include: typing.Callable[[str], bool] | None = None,
 ) -> list[str]:
+    """List module files in `directory` in a deterministic (sorted) order"""
     with os.scandir(directory) as entries:
-        return [
+        return sorted(
             entry.path
             for entry in entries
             if entry.is_file()
             and entry.name.endswith(suffix)
             and not entry.name.startswith("_")
             and (include(entry.name) if include else True)
-        ]
+        )
 
 
 def translatable_docstring(cls):
@@ -585,9 +620,33 @@ class Modules:
         self.db = db
         self.translator = translator
         self.secure_boot = False
+        self._handlers_lock = asyncio.Lock()
         asyncio.ensure_future(self._junk_collector())
         self.inline = InlineManager(self.client, self._db, self)
         self.client.heroku_inline = self.inline
+
+    def _rebuild_handlers(self):
+        """Rebuild handler registry from loaded (not suspended) modules"""
+        commands = {}
+        command_handlers = {}
+        inline_handlers = {}
+        callback_handlers = {}
+        watchers = []
+        for module in self.modules:
+            if module is None or getattr(module, "_suspended", False):
+                continue
+            for name, handler in module.heroku_commands.items():
+                commands[name.lower()] = handler
+                command_handlers.setdefault(name.lower(), []).append(handler)
+            inline_handlers.update(module.heroku_inline_handlers)
+            callback_handlers.update(module.heroku_callback_handlers)
+            watchers.extend(module.heroku_watchers.values())
+
+        self.commands = commands
+        self._command_handlers = command_handlers
+        self.inline_handlers = inline_handlers
+        self.callback_handlers = callback_handlers
+        self.watchers = watchers
 
     async def _junk_collector(self):
         """
@@ -596,24 +655,8 @@ class Modules:
         """
         while True:
             await asyncio.sleep(30)
-            commands = {}
-            command_handlers = {}
-            inline_handlers = {}
-            callback_handlers = {}
-            watchers = []
-            for module in self.modules:
-                for name, handler in module.heroku_commands.items():
-                    commands[name.lower()] = handler
-                    command_handlers.setdefault(name.lower(), []).append(handler)
-                inline_handlers.update(module.heroku_inline_handlers)
-                callback_handlers.update(module.heroku_callback_handlers)
-                watchers.extend(module.heroku_watchers.values())
-
-            self.commands = commands
-            self._command_handlers = command_handlers
-            self.inline_handlers = inline_handlers
-            self.callback_handlers = callback_handlers
-            self.watchers = watchers
+            async with self._handlers_lock:
+                self._rebuild_handlers()
 
             logger.debug(
                 (
@@ -637,7 +680,7 @@ class Modules:
         external_mods = []
 
         if not mods:
-            mods = _iter_module_files(os.path.join(utils.get_base_dir(), MODULES_NAME))
+            mods = _iter_module_files(MODULES_DIR)
 
             self.secure_boot = self._db.get(__name__, "secure_boot", False)
 
@@ -771,13 +814,13 @@ class Modules:
             None,
         )
 
-        if hasattr(module, "__version__"):
-            ret.__version__ = module.__version__
-
         if ret is None:
             ret = module.register(module_name)
             if not isinstance(ret, Module):
                 raise TypeError(f"Instance is not a Module, it is {type(ret)}")
+
+        if hasattr(module, "__version__"):
+            ret.__version__ = module.__version__
 
         ret.__origin__ = origin
 
@@ -1041,6 +1084,7 @@ class Modules:
     async def complete_registration(self, instance: Module):
         """Complete registration of instance"""
         instance.allmodules = self
+        instance._suspended = False
         instance.internal_init()
 
         for module in self.modules:
@@ -1221,6 +1265,9 @@ class Modules:
                 raise e
 
             logger.debug("Suspending %s, because it raised SelfSuspend", mod)
+            # Keep module in `self.modules` (it stays enabled in db), but make
+            # sure `_junk_collector` won't revive its handlers every 30 seconds.
+            mod._suspended = True
             return
         except Exception as e:
             logger.exception(

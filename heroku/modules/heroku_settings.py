@@ -40,21 +40,28 @@ class HerokuSettingsMod(loader.Module):
     strings = {"name": "HerokuSettings"}
 
     def get_watchers(self) -> tuple:
-        return [
-            str(watcher.__self__.__class__.strings["name"])
-            for watcher in self.allmodules.watchers
-            if watcher.__self__.__class__.strings is not None
-        ], self._db.get(main.__name__, "disabled_watchers", {})
+        watchers = []
+
+        for watcher in self.allmodules.watchers:
+            cls = watcher.__self__.__class__
+            strings = getattr(cls, "strings", None)
+            name = strings.get("name") if isinstance(strings, dict) else None
+            watchers.append(str(name or cls.__name__))
+
+        return watchers, self._db.get(main.__name__, "disabled_watchers", {})
 
     @loader.command()
     async def watchers(self, message: Message):
         watchers, disabled_watchers = self.get_watchers()
         watchers = [
-            f"♻️ {watcher}"
+            f"♻️ {utils.escape_html(watcher)}"
             for watcher in watchers
             if watcher not in list(disabled_watchers.keys())
         ]
-        watchers += [f"💢 {k} {v}" for k, v in disabled_watchers.items()]
+        watchers += [
+            f"💢 {utils.escape_html(str(k))} {utils.escape_html(str(v))}"
+            for k, v in disabled_watchers.items()
+        ]
         await utils.answer(
             message, self.strings["watchers"].format("\n".join(watchers))
         )
@@ -68,7 +75,9 @@ class HerokuSettingsMod(loader.Module):
         watchers, disabled_watchers = self.get_watchers()
 
         if args.lower() not in map(lambda x: x.lower(), watchers):
-            await utils.answer(message, self.strings["mod404"].format(args))
+            await utils.answer(
+                message, self.strings["mod404"].format(utils.escape_html(args))
+            )
             return
 
         args = next((x for x in watchers if x.lower() == args.lower()), args)
@@ -90,7 +99,8 @@ class HerokuSettingsMod(loader.Module):
 
             await utils.answer(
                 message,
-                self.strings["disabled"].format(args) + " <b>in current chat</b>",
+                self.strings["disabled"].format(utils.escape_html(args))
+                + " <b>in current chat</b>",
             )
         else:
             for k in disabled_watchers.copy():
@@ -102,7 +112,8 @@ class HerokuSettingsMod(loader.Module):
 
             await utils.answer(
                 message,
-                self.strings["enabled"].format(args) + " <b>in current chat</b>",
+                self.strings["enabled"].format(utils.escape_html(args))
+                + " <b>in current chat</b>",
             )
 
         self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
@@ -138,7 +149,9 @@ class HerokuSettingsMod(loader.Module):
         watchers, disabled_watchers = self.get_watchers()
 
         if args.lower() not in [watcher.lower() for watcher in watchers]:
-            return await utils.answer(message, self.strings["mod404"].format(args))
+            return await utils.answer(
+                message, self.strings["mod404"].format(utils.escape_html(args))
+            )
 
         args = [watcher for watcher in watchers if watcher.lower() == args.lower()][0]
 
@@ -152,20 +165,24 @@ class HerokuSettingsMod(loader.Module):
             self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
             await utils.answer(
                 message,
-                self.strings["enabled"].format(args)
-                + f" (<code>{disabled_watchers[args]}</code>)",
+                self.strings["enabled"].format(utils.escape_html(args))
+                + f" (<code>{utils.escape_html(disabled_watchers[args])}</code>)",
             )
             return
 
         if args in disabled_watchers and "*" in disabled_watchers[args]:
-            await utils.answer(message, self.strings["enabled"].format(args))
+            await utils.answer(
+                message, self.strings["enabled"].format(utils.escape_html(args))
+            )
             del disabled_watchers[args]
             self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
             return
 
         disabled_watchers[args] = ["*"]
         self._db.set(main.__name__, "disabled_watchers", disabled_watchers)
-        await utils.answer(message, self.strings["disabled"].format(args))
+        await utils.answer(
+            message, self.strings["disabled"].format(utils.escape_html(args))
+        )
 
     @loader.command()
     async def nonickuser(self, message: Message):

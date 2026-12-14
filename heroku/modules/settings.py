@@ -89,6 +89,23 @@ class CoreMod(loader.Module):
         module = self.allmodules.get_classname(module)
         return f"{str(chatid)}.{module}" if module else chatid
 
+    @staticmethod
+    def _normalize_blacklist_chatid(chatid: int | str) -> int | str:
+        """
+        Write channel ids in the same form as `utils.get_chat_id` returns them
+        (an int without the -100 prefix), so the blacklist actually works
+        """
+        chatid_str = str(chatid)
+
+        if chatid_str.startswith("-100"):
+            chatid_str = chatid_str[4:]
+
+        try:
+            return int(chatid_str)
+        except (TypeError, ValueError):
+            # "<chat_id>.<Module>" entries must stay string
+            return chatid_str
+
     @loader.command(
         ru_doc="Информация о Хероку",
         en_doc="Information of Heroku",
@@ -147,32 +164,32 @@ class CoreMod(loader.Module):
 
     @loader.command()
     async def blacklist(self, message: Message):
-        chatid = await self.blacklistcommon(message)
-        chatid_str = str(chatid)
+        chatid = self._normalize_blacklist_chatid(await self.blacklistcommon(message))
 
-        if chatid_str.startswith("-100"):
-            chatid = chatid_str[4:]
+        blacklist = self._db.get(main.__name__, "blacklist_chats", [])
+        blacklist = [chat for chat in blacklist if str(chat) != str(chatid)]
+        blacklist.append(chatid)
 
         self._db.set(
             main.__name__,
             "blacklist_chats",
-            self._db.get(main.__name__, "blacklist_chats", []) + [chatid],
+            blacklist,
         )
 
         await utils.answer(message, self.strings["blacklisted"].format(chatid))
 
     @loader.command()
     async def unblacklist(self, message: Message):
-        chatid = await self.blacklistcommon(message)
-        chatid_str = str(chatid)
-
-        if chatid_str.startswith("-100"):
-            chatid = chatid_str[4:]
+        chatid = self._normalize_blacklist_chatid(await self.blacklistcommon(message))
 
         self._db.set(
             main.__name__,
             "blacklist_chats",
-            list(set(self._db.get(main.__name__, "blacklist_chats", [])) - {chatid}),
+            [
+                chat
+                for chat in self._db.get(main.__name__, "blacklist_chats", [])
+                if str(chat) != str(chatid)
+            ],
         )
 
         await utils.answer(message, self.strings["unblacklisted"].format(chatid))
@@ -180,11 +197,36 @@ class CoreMod(loader.Module):
     async def getuser(self, message: Message):
         try:
             return int(utils.get_args(message)[0])
-        except (ValueError, IndexError):
-            if reply := await message.get_reply_message():
-                return reply.sender_id
+        except (ValueError, IndexError, TypeError):
+            pass
 
-            return message.to_id.user_id if message.is_private else False
+        def peer_id(peer) -> int | None:
+            """Normalize PeerUser/PeerChannel/PeerChat (and int ids) to int"""
+            if isinstance(peer, int):
+                return peer
+
+            if peer is None:
+                return None
+
+            with contextlib.suppress(Exception):
+                return herokutl.utils.get_peer_id(peer)
+
+            for attr in ("user_id", "channel_id", "chat_id"):
+                if value := getattr(peer, attr, None):
+                    return value
+
+            return None
+
+        if reply := await message.get_reply_message():
+            # Channel post (sender_id is PeerChannel) must not crash here
+            if user := peer_id(reply.sender_id):
+                return user
+
+        if message.is_private:
+            if user := peer_id(getattr(message, "to_id", None)):
+                return user
+
+        return False
 
     @loader.command()
     async def blacklistuser(self, message: Message):
@@ -288,7 +330,11 @@ class CoreMod(loader.Module):
             + "<blockquote expandable>"
             + "\n".join(
                 [
-                    (self.config["alias_emoji"] + f" <code>{i}</code> &lt;- {y}")
+                    (
+                        self.config["alias_emoji"]
+                        + f" <code>{utils.escape_html(i)}</code> &lt;- "
+                        + utils.escape_html(y)
+                    )
                     for i, y in self.allmodules.aliases.items()
                 ]
             )
@@ -398,7 +444,8 @@ class CoreMod(loader.Module):
         added_lines = []
         skipped_lines = []
         planned_aliases = {}
-        stored_aliases = {**self.get("aliases", {})}
+        initial_aliases = {**self.get("aliases", {})}
+        stored_aliases = {**initial_aliases}
 
         for aliases, cmd, rest in alias_lines:
             target = f"{cmd} {rest}" if rest else cmd
@@ -424,9 +471,34 @@ class CoreMod(loader.Module):
                     continue
 
                 if not self.allmodules.add_alias(alias, cmd, rest):
+                    # Aliases created before the failure must not be lost
+                    if stored_aliases != initial_aliases:
+                        self.set("aliases", stored_aliases)
+
+                    created_aliases = {
+                        name: target_
+                        for name, target_ in stored_aliases.items()
+                        if name not in initial_aliases
+                    }
+
                     await utils.answer(
                         message,
-                        self.strings["no_command"].format(utils.escape_html(cmd)),
+                        self.strings["no_command"].format(utils.escape_html(cmd))
+                        + (
+                            "\n\n"
+                            + self.strings["aliases_created"].format(
+                                count=len(created_aliases),
+                                aliases="\n".join(
+                                    self.strings["aliases_created_line"].format(
+                                        aliases=utils.escape_html(name),
+                                        command=utils.escape_html(target_),
+                                    )
+                                    for name, target_ in created_aliases.items()
+                                ),
+                            )
+                            if created_aliases
+                            else ""
+                        ),
                     )
                     return
 
@@ -568,12 +640,17 @@ class CoreMod(loader.Module):
         args = utils.get_args(message)
         if not args:
             await utils.answer(message, self.strings["wrong_usage_tcc"])
+            return
 
-        if args and len(args) >= 2:
+        if len(args) >= 2:
             mod_arg, cmd = args[0], args[1]
             mod_inst = self.allmodules.lookup(mod_arg)
             if not mod_inst:
                 await utils.answer(message, self.strings["mod404"].format(mod_arg))
+                return
+        else:
+            await utils.answer(message, self.strings["wrong_usage_tcc"])
+            return
 
         module_key = mod_inst.__class__.__name__
 
@@ -582,6 +659,7 @@ class CoreMod(loader.Module):
 
         if cmd.lower() not in [c.lower() for c in mod_inst.heroku_commands.keys()]:
             await utils.answer(message, self.strings["cmd404"])
+            return
 
         if any(c.lower() == cmd.lower() for c in current):
             current = [c for c in current if c.lower() != cmd.lower()]
@@ -623,11 +701,13 @@ class CoreMod(loader.Module):
         args = utils.get_args(message)
         if not args:
             await utils.answer(message, self.strings["wrong_usage_tmc"])
+            return
 
         mod_arg = args[0]
         mod_inst = self.allmodules.lookup(mod_arg)
         if not mod_inst:
             await utils.answer(message, self.strings["mod404"].format(mod_arg))
+            return
 
         module_key = mod_inst.__class__.__name__
         disabled = self._db.get(main.__name__, "disabled_modules", [])

@@ -420,7 +420,7 @@ def check_commit_ancestor(repo, branch):
             timeout=5,
         )
         return proc.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
+    except Exception:
         return False
 
 
@@ -459,7 +459,7 @@ def get_branch_name(repo_path):
                 candidate = proc.stdout.strip()
                 if candidate:
                     branch_name = candidate
-        except (subprocess.TimeoutExpired, Exception):
+        except Exception:
             pass
 
     if isinstance(branch_name, str):
@@ -490,7 +490,7 @@ def reset_to_master(repo_path):
                 capture_output=True,
                 timeout=5,
             )
-        except (subprocess.TimeoutExpired, Exception):
+        except Exception:
             pass
 
 
@@ -506,7 +506,7 @@ def restore_worktree(repo_path):
         )
         if proc.returncode == 0:
             return True
-    except (subprocess.TimeoutExpired, Exception):
+    except Exception:
         pass
 
     try:
@@ -514,5 +514,5 @@ def restore_worktree(repo_path):
             ["git", "reset", "--hard"], cwd=repo_path, capture_output=True, timeout=5
         )
         return proc.returncode == 0
-    except (subprocess.TimeoutExpired, Exception):
+    except Exception:
         return False

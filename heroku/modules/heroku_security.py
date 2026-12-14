@@ -282,7 +282,9 @@ class HerokuSecurityMod(loader.Module):
             self.strings["sgroups_list"].format(
                 "\n".join(
                     self.strings["sgroup_li"].format(
-                        group.name, len(group.users), len(group.permissions)
+                        utils.escape_html(group.name),
+                        len(group.users),
+                        len(group.permissions),
                     )
                     for group in self._sgroups.values()
                 )
@@ -296,13 +298,16 @@ class HerokuSecurityMod(loader.Module):
             return
 
         if not (group := self._sgroups.get(args)):
-            await utils.answer(message, self.strings["sgroup_not_found"].format(args))
+            await utils.answer(
+                message,
+                self.strings["sgroup_not_found"].format(utils.escape_html(args)),
+            )
             return
 
         await utils.answer(
             message,
             self.strings["sgroup_info"].format(
-                group.name,
+                utils.escape_html(group.name),
                 (
                     self.strings["users_list"].format(
                         "\n".join(
@@ -330,7 +335,7 @@ class HerokuSecurityMod(loader.Module):
                             "<tg-emoji emoji-id=4974307891025543730>▫️</tg-emoji>"
                             " <b>{}</b> <code>{}</code> <b>{}</b>".format(
                                 self.strings[rule["rule_type"]],
-                                rule["rule"],
+                                utils.escape_html(rule["rule"]),
                                 (
                                     (
                                         self.strings["until"]
@@ -357,7 +362,10 @@ class HerokuSecurityMod(loader.Module):
             return
 
         if not self._sgroups.get(args):
-            await utils.answer(message, self.strings["sgroup_not_found"].format(args))
+            await utils.answer(
+                message,
+                self.strings["sgroup_not_found"].format(utils.escape_html(args)),
+            )
             return
 
         del self._sgroups[args]
@@ -372,7 +380,7 @@ class HerokuSecurityMod(loader.Module):
             return
 
         if len(args.split()) >= 2:
-            group, user = args.split()
+            group, user, *_ = args.split()
 
             if user.isdigit():
                 user = int(user)
@@ -389,9 +397,14 @@ class HerokuSecurityMod(loader.Module):
 
             group, user = args, await (await message.get_reply_message()).get_sender()
 
-        if not (group := self._sgroups.get(group)):
-            await utils.answer(message, self.strings["sgroup_not_found"].format(group))
+        if not (sgroup := self._sgroups.get(group)):
+            await utils.answer(
+                message,
+                self.strings["sgroup_not_found"].format(utils.escape_html(group)),
+            )
             return
+
+        group = sgroup
 
         if user.id in group.users:
             await utils.answer(
@@ -422,7 +435,7 @@ class HerokuSecurityMod(loader.Module):
             return
 
         if len(args.split()) >= 2:
-            group, user = args.split()
+            group, user, *_ = args.split()
 
             if user.isdigit():
                 user = int(user)
@@ -439,9 +452,14 @@ class HerokuSecurityMod(loader.Module):
 
             group, user = args, await (await message.get_reply_message()).get_sender()
 
-        if not (group := self._sgroups.get(group)):
-            await utils.answer(message, self.strings["sgroup_not_found"].format(group))
+        if not (sgroup := self._sgroups.get(group)):
+            await utils.answer(
+                message,
+                self.strings["sgroup_not_found"].format(utils.escape_html(group)),
+            )
             return
+
+        group = sgroup
 
         if user.id not in group.users:
             await utils.answer(
@@ -1045,7 +1063,10 @@ class HerokuSecurityMod(loader.Module):
             return
 
         if (target := args[1]) not in self._sgroups:
-            await utils.answer(message, self.strings["sgroup_not_found"].format(target))
+            await utils.answer(
+                message,
+                self.strings["sgroup_not_found"].format(utils.escape_html(target)),
+            )
             return
 
         if not (
@@ -1171,11 +1192,16 @@ class HerokuSecurityMod(loader.Module):
             await utils.answer(message, self.strings["no_target"])
             return
 
+        if args[0] == "chat" and len(args) < 2:
+            await utils.answer(message, self.strings["no_rule"])
+            return
+
         if args[0] == "user":
             if not message.is_private and not message.is_reply and len(args) < 3:
                 await utils.answer(message, self.strings["no_target"])
                 return
 
+            target = None
             if message.is_private:
                 target = await self._client.get_entity(message.peer_id, exp=0)
             elif message.is_reply:
@@ -1183,13 +1209,17 @@ class HerokuSecurityMod(loader.Module):
                     (await message.get_reply_message()).sender_id,
                     exp=0,
                 )
-            elif len(args) == 3:
+            elif len(args) >= 3:
                 _ent = int(args[1]) if args[1].isdigit() else args[1]
                 try:
                     target = await self._client.get_entity(_ent, exp=0)
                 except ValueError:
                     await utils.answer(message, self.strings["no_target"])
                     return
+
+            if target is None:
+                await utils.answer(message, self.strings["no_target"])
+                return
 
             if not self._client.dispatcher.security.remove_rule(
                 "user",
@@ -1262,17 +1292,18 @@ class HerokuSecurityMod(loader.Module):
 
         if (
             not (args := utils.get_args(message))
-            or not (args := args[0])
-            or args not in {"user", "chat", "sgroup"}
+            or not (cmd := args[0])
+            or cmd not in {"user", "chat", "sgroup"}
         ):
             await utils.answer(message, self.strings["no_target"])
             return
 
-        if args == "user":
+        if cmd == "user":
             if not message.is_private and not message.is_reply and len(args) < 2:
                 await utils.answer(message, self.strings["no_target"])
                 return
 
+            target = None
             if message.is_private:
                 target = await self._client.get_entity(message.peer_id, exp=0)
             elif message.is_reply:
@@ -1280,13 +1311,17 @@ class HerokuSecurityMod(loader.Module):
                     (await message.get_reply_message()).sender_id,
                     exp=0,
                 )
-            elif len(args) == 2:
+            elif len(args) >= 2:
                 _ent = int(args[1]) if args[1].isdigit() else args[1]
                 try:
                     target = await self._client.get_entity(_ent, exp=0)
                 except ValueError:
                     await utils.answer(message, self.strings["no_target"])
                     return
+
+            if target is None:
+                await utils.answer(message, self.strings["no_target"])
+                return
 
             if not self._client.dispatcher.security.remove_rules("user", target.id):
                 await utils.answer(message, self.strings["no_rules"])
@@ -1301,9 +1336,12 @@ class HerokuSecurityMod(loader.Module):
             )
             return
 
-        if args == "sgroup":
-            group = utils.get_args(message)[1]
-            if not (group := self._sgroups.get(group)):
+        if cmd == "sgroup":
+            if len(args) < 2:
+                await utils.answer(message, self.strings["no_target"])
+                return
+
+            if not (group := self._sgroups.get(args[1])):
                 await utils.answer(message, self.strings["no_target"])
                 return
 
@@ -1349,24 +1387,24 @@ class HerokuSecurityMod(loader.Module):
                         [
                             "<tg-emoji emoji-id=6037355667365300960>👥</tg-emoji> <b><a"
                             " href='{}'>{}</a> {} {} {}</b> <code>{}</code>".format(
-                                rule["entity_url"],
+                                utils.escape_html(rule["entity_url"]),
                                 utils.escape_html(rule["entity_name"]),
                                 self._convert_time(int(rule["expires"] - time.time())),
                                 self.strings["for"],
                                 self.strings[rule["rule_type"]],
-                                rule["rule"],
+                                utils.escape_html(rule["rule"]),
                             )
                             for rule in self._client.dispatcher.security.tsec_chat
                         ]
                         + [
                             "<tg-emoji emoji-id=6037122016849432064>👤</tg-emoji> <b><a"
                             " href='{}'>{}</a> {} {} {}</b> <code>{}</code>".format(
-                                rule["entity_url"],
+                                utils.escape_html(rule["entity_url"]),
                                 utils.escape_html(rule["entity_name"]),
                                 self._convert_time(int(rule["expires"] - time.time())),
                                 self.strings["for"],
                                 self.strings[rule["rule_type"]],
-                                rule["rule"],
+                                utils.escape_html(rule["rule"]),
                             )
                             for rule in self._client.dispatcher.security.tsec_user
                         ]
@@ -1381,7 +1419,7 @@ class HerokuSecurityMod(loader.Module):
                                         ),
                                         self.strings["for"],
                                         self.strings[rule["rule_type"]],
-                                        rule["rule"],
+                                        utils.escape_html(rule["rule"]),
                                     )
                                     for rule in group.permissions
                                 ]

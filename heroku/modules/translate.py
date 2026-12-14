@@ -58,7 +58,7 @@ class Translator(loader.Module):
 
             return text
 
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, do_translate)
 
     @loader.command()
@@ -136,7 +136,9 @@ class Translator(loader.Module):
                         message.peer_id, message, lang, raw_text=text, entities=entities
                     )
             else:
-                tr_text = await self._translate_external(text, lang)
+                # Provider returns plain text, so it must be escaped before
+                # being embedded into HTML message
+                tr_text = utils.escape_html(await self._translate_external(text, lang))
 
             if self.config["only_text"]:
                 await utils.answer(message, tr_text)

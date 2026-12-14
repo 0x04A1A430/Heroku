@@ -149,7 +149,7 @@ class Translations(loader.Module):
         ]
 
         await call.edit(
-            self.strings["confirm_lang"].format(url),
+            self.strings["confirm_lang"].format(utils.escape_html(url)),
             reply_markup=reply_markup,
         )
 
@@ -221,12 +221,13 @@ class Translations(loader.Module):
             await self._choose_language(message=message)
             return
 
+        # Normalize first, so aliases (e.g. `ua` -> `uk`) pass the check below
+        args = " ".join(translations.normalize_language_token(x) for x in args.split())
+
         known_langs = set(translations.SUPPORTED_LANGUAGES) | set(translations.MEME_LANGUAGES)
         if any(i not in known_langs and not utils.check_url(i) for i in args.split()):
             await utils.answer(message, self.strings["incorrect_language"])
             return
-
-        args = " ".join(translations.normalize_language_token(x) for x in args.split())
 
         seen = set()
         seen_add = seen.add
@@ -260,10 +261,50 @@ class Translations(loader.Module):
             ),
         )
 
+    async def _is_valid_langpack(self, url: str) -> bool:
+        """Download and decode pack before it is written to the database"""
+        from .._internal import fetch_text
+
+        try:
+            content = await utils.run_sync(fetch_text, url)
+        except Exception:
+            logger.warning("Unable to download language pack", exc_info=True)
+            return False
+
+        try:
+            data = self.allmodules.translator._get_pack_raw(
+                content, url.split(".")[-1]
+            )
+        except Exception:
+            logger.warning("Unable to decode language pack", exc_info=True)
+            return False
+
+        if not isinstance(data, dict) or not data:
+            return False
+
+        return all(
+            isinstance(key, str) and isinstance(value, str)
+            for key, value in data.items()
+        ) or all(
+            isinstance(pack, dict)
+            and all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in pack.items()
+            )
+            for pack in data.values()
+        )
+
     @loader.command()
     async def dllangpackcmd(self, message: Message):
         if not (args := utils.get_args_raw(message)) or not utils.check_url(args):
             await utils.answer(message, self.strings["check_url"])
+            return
+
+        args = args.strip()
+
+        # Validate the pack first, otherwise a broken URL stays in DB forever
+        if not await self._is_valid_langpack(args):
+            await utils.answer(message, self.strings["check_pack"])
             return
 
         current_lang = (

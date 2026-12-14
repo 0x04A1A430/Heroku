@@ -17,6 +17,7 @@ import asyncio
 import collections
 import contextlib
 import importlib
+import inspect
 import json
 import logging
 import os
@@ -372,7 +373,12 @@ def parse_arguments() -> dict:
     :returns: Dictionary with arguments
     """
     parser = argparse.ArgumentParser()
-    parser.add_argument("--phone", "-p", action="append")
+    parser.add_argument(
+        "--phone",
+        "-p",
+        action="append",
+        help="Phone number to log in with (skips the interactive phone prompt)",
+    )
     parser.add_argument(
         "--qr-login",
         dest="qr_login",
@@ -476,7 +482,7 @@ class SuperList(list):
         for obj in self:
             attribute = getattr(obj, attr)
             if callable(attribute):
-                if asyncio.iscoroutinefunction(attribute):
+                if inspect.iscoroutinefunction(attribute):
 
                     async def foobar(*args, **kwargs):
                         return [await getattr(_, attr)(*args, **kwargs) for _ in self]
@@ -525,6 +531,12 @@ class Heroku:
         self.ready = asyncio.Event()
         self._migrate_sessions()
         self._read_sessions()
+        if self.arguments.phone and self.sessions:
+            logging.warning(
+                "--phone is ignored: %s session(s) already exist in %s",
+                len(self.sessions),
+                SESSIONS_DIR,
+            )
         self._get_api_token()
         self._get_proxy()
 
@@ -737,9 +749,21 @@ class Heroku:
             await asyncio.sleep(3600)
 
     async def _phone_login(self, client: CustomTelegramClient) -> bool:
-        phone = input(
-            "\033[0;96mEnter phone: \033[0m" if self.arguments.tty else "Enter phone: "
-        )
+        if self.arguments.phone and self.arguments.phone[0]:
+            phone = self.arguments.phone[0]
+            print(
+                (
+                    "\033[0;96mUsing phone from --phone: {}\033[0m"
+                    if self.arguments.tty
+                    else "Using phone from --phone: {}"
+                ).format(phone)
+            )
+        else:
+            phone = input(
+                "\033[0;96mEnter phone: \033[0m"
+                if self.arguments.tty
+                else "Enter phone: "
+            )
 
         await client.start(phone)
 
@@ -827,23 +851,25 @@ class Heroku:
         )
         await client.connect()
 
-        print(
-            ("\033[0;96m{}\033[0m" if self.arguments.tty else "{}").format(
-                "You can use QR-code to login from another device (your friend's"
-                " phone, for example)."
+        if self.arguments.phone and self.arguments.phone[0]:
+            # `--phone` was passed explicitly, so don't ask about QR login
+            return await self._phone_login(client)
+
+        if not self.arguments.qr_login:
+            print(
+                ("\033[0;96m{}\033[0m" if self.arguments.tty else "{}").format(
+                    "You can use QR-code to login from another device (your friend's"
+                    " phone, for example)."
+                )
             )
-        )
 
-        user_choice = input(
-            "\033[0;96mUse QR code? [y/N]: \033[0m"
-            if self.arguments.tty
-            else "Use QR code? [y/N]: "
-        ).lower()
+            user_choice = input(
+                "\033[0;96mUse QR code? [y/N]: \033[0m"
+                if self.arguments.tty
+                else "Use QR code? [y/N]: "
+            ).lower()
 
-        match user_choice:
-            case "y":
-                pass
-            case _:
+            if user_choice != "y":
                 return await self._phone_login(client)
 
         print("\033[0;96mLoading QR code...\033[0m")
@@ -963,12 +989,17 @@ class Heroku:
                     session.filename,
                 )
                 continue
-            except (TypeError, AuthKeyDuplicatedError):
+            except AuthKeyDuplicatedError:
                 Path(session.filename).unlink(missing_ok=True)
                 self.sessions.remove(session)
+            except TypeError:
+                logging.exception("Failed to init client for %s", session.filename)
             except (ValueError, ApiIdInvalidError):
                 # Bad API hash/ID
                 run_config()
+                # Credentials were just entered, so reload them, otherwise the
+                # clients below would use the stale `self.api_token`
+                self._get_api_token()
                 return False
             except PhoneNumberInvalidError:
                 logging.error(
@@ -983,7 +1014,7 @@ class Heroku:
                 )
                 self.sessions.remove(session)
 
-        return bool(self.sessions)
+        return bool(self.clients)
 
     async def amain_wrapper(self, client: CustomTelegramClient, a_i: list):
         """Wrapper around amain"""
@@ -1199,8 +1230,10 @@ class Heroku:
                     if t:
                         t.cancel()
                 try:
-                    await inline._dp.stop_polling()
-                    await inline.bot.session.close()
+                    if getattr(inline, "bot", None) is not None:
+                        await inline.bot.session.close()
+                    elif getattr(inline, "_bot_client", None) is not None:
+                        await inline._bot_client.disconnect()
                 except Exception:
                     pass
         for c in self.clients:

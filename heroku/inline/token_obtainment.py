@@ -28,7 +28,35 @@ if typing.TYPE_CHECKING:
     from ..inline.core import InlineManager
 
 logger = logging.getLogger(__name__)
+
+_TOKEN_RE = re.compile(r"\d{6,}:[A-Za-z0-9_-]{30,}")
+
+
+def _mask_token(text: str) -> str:
+    """Не даём токену бота попасть в логи."""
+    return _TOKEN_RE.sub("<bot-token>", text or "")
+
+
 BOT_BASE_PATTERN = re.compile(r"(\w*)_[0-9a-zA-Z]{6}_bot")
+
+# BotFather reports the 20-bots limit in a free-form message, so match the
+# number only near the word "bot(s)" instead of searching for "20" in the whole
+# text (which also matches timestamps, ids, etc.)
+TWENTY_BOTS_PATTERN = re.compile(
+    r"\b20\b[^\n]{0,80}\bbots?\b|\bbots?\b[^\n]{0,80}\b20\b",
+    re.IGNORECASE,
+)
+
+BOTFATHER_RESPONSE_TIMEOUT = 60
+
+
+async def _get_response(conv, timeout: int = BOTFATHER_RESPONSE_TIMEOUT):
+    """`conv.get_response()` with a timeout, so a silent BotFather can't hang login"""
+    try:
+        return await asyncio.wait_for(conv.get_response(), timeout=timeout)
+    except asyncio.TimeoutError:
+        logger.error("@BotFather didn't respond within %s seconds", timeout)
+        raise
 
 
 class TokenObtainment(InlineUnit):
@@ -37,12 +65,17 @@ class TokenObtainment(InlineUnit):
         async with self._client.conversation("@BotFather", exclusive=False) as conv:
             await fw_protect()
             m = await conv.send_message("/newbot")
-            r = await conv.get_response()
+            r = await _get_response(conv)
 
             logger.debug(">> %s", m.raw_text)
-            logger.debug("<< %s", r.raw_text)
+            logger.debug("<< %s", _mask_token(r.raw_text))
 
-            if "cannot create new bots" in r.raw_text.lower() or "20" in r.raw_text:
+            raw_response = r.raw_text or ""
+
+            if (
+                "cannot create new bots" in raw_response.lower()
+                or TWENTY_BOTS_PATTERN.search(raw_response)
+            ):
                 prefix = self._client.loader.get_prefix()
 
                 text = (
@@ -111,14 +144,12 @@ class TokenObtainment(InlineUnit):
             ]:
                 await fw_protect()
                 m = await conv.send_message(msg)
-                r = await conv.get_response()
+                r = await _get_response(conv)
 
                 logger.debug(">> %s", m.raw_text)
-                logger.debug("<< %s", r.raw_text)
+                logger.debug("<< %s", _mask_token(r.raw_text))
 
-                if not self._token and (
-                    match := re.search(r"\d{6,}:[A-Za-z0-9_-]{35}", r.raw_text)
-                ):
+                if not self._token and (match := _TOKEN_RE.search(r.raw_text or "")):
                     self._token = match.group(0)
                     self._db.set("heroku.inline", "bot_token", self._token)
 
@@ -138,17 +169,17 @@ class TokenObtainment(InlineUnit):
                     m = await conv.send_file(
                         main.BASE_PATH / "assets" / "heroku-ava.png"
                     )
-                r = await conv.get_response()
+                r = await _get_response(conv)
 
                 logger.debug(">> <Photo>")
-                logger.debug("<< %s", r.raw_text)
+                logger.debug("<< %s", _mask_token(r.raw_text))
             except Exception:
                 await fw_protect()
                 m = await conv.send_message("/cancel")
-                r = await conv.get_response()
+                r = await _get_response(conv)
 
                 logger.debug(">> %s", m.raw_text)
-                logger.debug("<< %s", r.raw_text)
+                logger.debug("<< %s", _mask_token(r.raw_text))
 
             await fw_protect()
 
@@ -192,10 +223,10 @@ class TokenObtainment(InlineUnit):
                 await fw_protect()
                 m = await conv.send_message("/token")
 
-            r = await conv.get_response()
+            r = await _get_response(conv)
 
             logger.debug(">> %s", m.raw_text)
-            logger.debug("<< %s", r.raw_text)
+            logger.debug("<< %s", _mask_token(r.raw_text))
 
             await fw_protect()
 
@@ -227,10 +258,10 @@ class TokenObtainment(InlineUnit):
                     await fw_protect()
 
                     m = await conv.send_message(button.text)
-                    r = await conv.get_response()
+                    r = await _get_response(conv)
 
                     logger.debug(">> %s", m.raw_text)
-                    logger.debug("<< %s", r.raw_text)
+                    logger.debug("<< %s", _mask_token(r.raw_text))
 
                     if revoke_token:
                         await fw_protect()
@@ -240,10 +271,10 @@ class TokenObtainment(InlineUnit):
                         await fw_protect()
 
                         m = await conv.send_message("/revoke")
-                        r = await conv.get_response()
+                        r = await _get_response(conv)
 
                         logger.debug(">> %s", m.raw_text)
-                        logger.debug("<< %s", r.raw_text)
+                        logger.debug("<< %s", _mask_token(r.raw_text))
 
                         await fw_protect()
 
@@ -253,12 +284,23 @@ class TokenObtainment(InlineUnit):
                         await fw_protect()
 
                         m = await conv.send_message(button.text)
-                        r = await conv.get_response()
+                        r = await _get_response(conv)
 
                         logger.debug(">> %s", m.raw_text)
-                        logger.debug("<< %s", r.raw_text)
+                        logger.debug("<< %s", _mask_token(r.raw_text))
 
-                    token = r.raw_text.splitlines()[1]
+                    token_match = _TOKEN_RE.search(r.raw_text or "")
+                    if not token_match:
+                        logger.error(
+                            "BotFather response for %s doesn't contain a token",
+                            button.text,
+                        )
+                        await fw_protect()
+                        await m.delete()
+                        await r.delete()
+                        continue
+
+                    token = token_match.group(0)
 
                     self._db.set("heroku.inline", "bot_token", token)
                     self._token = token
@@ -280,10 +322,10 @@ class TokenObtainment(InlineUnit):
                     ]:
                         await fw_protect()
                         m = await conv.send_message(msg)
-                        r = await conv.get_response()
+                        r = await _get_response(conv)
 
                         logger.debug(">> %s", m.raw_text)
-                        logger.debug("<< %s", r.raw_text)
+                        logger.debug("<< %s", _mask_token(r.raw_text))
 
                         await fw_protect()
 
@@ -297,17 +339,17 @@ class TokenObtainment(InlineUnit):
                         m = await conv.send_file(
                             main.BASE_PATH / "assets" / "heroku-ava.png"
                         )
-                        r = await conv.get_response()
+                        r = await _get_response(conv)
 
                         logger.debug(">> <Photo>")
-                        logger.debug("<< %s", r.raw_text)
+                        logger.debug("<< %s", _mask_token(r.raw_text))
                     except Exception:
                         await fw_protect()
                         m = await conv.send_message("/cancel")
-                        r = await conv.get_response()
+                        r = await _get_response(conv)
 
                         logger.debug(">> %s", m.raw_text)
-                        logger.debug("<< %s", r.raw_text)
+                        logger.debug("<< %s", _mask_token(r.raw_text))
 
                     await fw_protect()
 
@@ -332,10 +374,10 @@ class TokenObtainment(InlineUnit):
             ]:
                 await fw_protect()
                 m = await conv.send_message(msg)
-                r = await conv.get_response()
+                r = await _get_response(conv)
 
                 logger.debug(">> %s", m.raw_text)
-                logger.debug("<< %s", r.raw_text)
+                logger.debug("<< %s", _mask_token(r.raw_text))
 
                 await fw_protect()
 
@@ -370,7 +412,7 @@ class TokenObtainment(InlineUnit):
                 await self._client(UnblockRequest(id="@BotFather"))
                 m = await conv.send_message("/token")
 
-            r = await conv.get_response()
+            r = await _get_response(conv)
 
             await m.delete()
             await r.delete()
@@ -384,7 +426,7 @@ class TokenObtainment(InlineUnit):
                         continue
 
                     m = await conv.send_message("/cancel")
-                    r = await conv.get_response()
+                    r = await _get_response(conv)
 
                     await m.delete()
                     await r.delete()

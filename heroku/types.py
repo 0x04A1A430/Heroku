@@ -323,7 +323,7 @@ class Module:
         return self._db.get(self.__class__.__name__, key, default)
 
     def set(self, key: str, value: JSONSerializable) -> bool:
-        self._db.set(self.__class__.__name__, key, value)
+        return self._db.set(self.__class__.__name__, key, value)
 
     def pointer(
         self,
@@ -497,15 +497,10 @@ class Module:
 
         code = await utils.run_sync(fetch_text, url)
 
-        if re.search(r"# ?scope: ?heroku_min", code):
-            ver = tuple(
-                map(
-                    int,
-                    re.search(r"# ?scope: ?heroku_min ((\d+\.){2}\d+)", code)[1].split(
-                        "."
-                    ),
-                )
-            )
+        if re.search(r"# ?scope: ?heroku_min", code) and (
+            match := re.search(r"# ?scope: ?heroku_min ((\d+\.){2}\d+)", code)
+        ):
+            ver = tuple(map(int, match[1].split(".")))
 
             if version.__version__ < ver:
                 _raise(
@@ -1120,7 +1115,7 @@ class CacheRecordFullChannel:
         return hash(record) == hash(self)
 
     def __hash__(self) -> int:
-        return hash((self._hashable_entity, self._hashable_user))
+        return hash(self.channel_id)
 
     def __str__(self) -> str:
         return f"CacheRecordFullChannel of {self.channel_id}"
@@ -1147,7 +1142,7 @@ class CacheRecordFullUser:
         return hash(record) == hash(self)
 
     def __hash__(self) -> int:
-        return hash((self._hashable_entity, self._hashable_user))
+        return hash(self.user_id)
 
     def __str__(self) -> str:
         return f"CacheRecordFullUser of {self.user_id}"

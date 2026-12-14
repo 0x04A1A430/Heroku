@@ -19,6 +19,8 @@ import os
 import re
 import time
 
+from pathlib import Path
+
 try:
     import redis
 except ImportError as e:
@@ -96,20 +98,28 @@ class Database(dict):
 
     async def _redis_save(self) -> bool:
         """Save database to redis"""
-        if not self._redis:
-            return False
+        try:
+            if not self._redis:
+                return False
 
-        await asyncio.sleep(5)
-        await utils.run_sync(self._redis_save_sync)
-        logger.debug("Published db to Redis")
-        self._saving_task = None
-        return True
+            await asyncio.sleep(5)
+            await utils.run_sync(self._redis_save_sync)
+            logger.debug("Published db to Redis")
+            return True
+        finally:
+            # Always release the lock, otherwise a single failure would
+            # permanently disable Redis saves
+            self._saving_task = None
 
     async def redis_init(self) -> bool:
         """Init redis database"""
         if REDIS_URI := (
             os.environ.get("REDIS_URL") or main.get_config_key("redis_uri")
         ):
+            if redis is None:
+                logger.warning("REDIS_URL задан, но пакет redis не установлен")
+                self._redis = None
+                return
             self._redis = redis.Redis.from_url(REDIS_URI)
         else:
             return False
@@ -212,11 +222,30 @@ class Database(dict):
         register_secrets(items)
         super().update(items)
 
+    def _backup_db_file(self) -> None:
+        """Keep a copy of the on-disk database before destructive autofix"""
+        db_file = getattr(self, "_db_file", None)
+        if db_file is None:
+            return
+
+        path = Path(db_file)
+        if not path.is_file():
+            return
+
+        backup = path.with_name(f"{path.name}.bak")
+        try:
+            private_write(backup, path.read_bytes())
+            logger.warning("DbAutoFix: Saved database backup to %s", backup.name)
+        except Exception:
+            logger.exception("DbAutoFix: Failed to save database backup")
+
     def process_db_autofix(self, db: dict) -> bool:
         if not utils.is_serializable(db):
             return False
 
-        for key, value in db.copy().items():
+        backup_done = False
+
+        for key, value in list(db.items()):
             if not isinstance(key, (str, int)):
                 logger.warning(
                     "DbAutoFix: Dropped key %s, because it is not string or int",
@@ -227,6 +256,10 @@ class Database(dict):
             if not isinstance(value, dict):
                 # If value is not a dict (module values), drop it,
                 # otherwise it may cause problems
+                if not backup_done:
+                    self._backup_db_file()
+                    backup_done = True
+
                 del db[key]
                 logger.warning(
                     "DbAutoFix: Dropped key %s, because it is non-dict, but %s",
@@ -235,8 +268,12 @@ class Database(dict):
                 )
                 continue
 
-            for subkey in value:
+            for subkey, _subvalue in list(value.items()):
                 if not isinstance(subkey, (str, int)):
+                    if not backup_done:
+                        self._backup_db_file()
+                        backup_done = True
+
                     del db[key][subkey]
                     logger.warning(
                         (
@@ -277,11 +314,16 @@ class Database(dict):
             self._next_revision_call = time.time() + 3
 
         while len(self._revisions) > 15:
-            self._revisions.pop()
+            self._revisions.pop(0)
 
         if self._redis:
             if not self._saving_task:
-                self._saving_task = asyncio.ensure_future(self._redis_save())
+                try:
+                    self._saving_task = asyncio.ensure_future(self._redis_save())
+                except Exception:
+                    self._saving_task = None
+                    logger.exception("Redis save task scheduling failed")
+                    return False
             return True
 
         try:
@@ -473,5 +515,8 @@ class Database(dict):
                     pointer_constructor(self, owner, key, default),
                     item_type,
                 )
+
+        if pointer_constructor.__name__ == "<lambda>":
+            return value
 
         return pointer_constructor(self, owner, key, default)

@@ -110,7 +110,7 @@ def override_text(exception: Exception) -> str | None:
             return "🕓 <b>Telegram translation service timed out. Please try again later.</b>"
 
         case ModuleNotFoundError():
-            return f"📦 {traceback.format_exception_only(type(exception), exception)[0].split(':')[1].strip()}"
+            return f"📦 {(getattr(exception, 'name', None) or str(exception))}"
 
         case FloodWaitError():
             return f"✋ <b>Bot is hitting limits and got {exception.seconds} seconds floodwait</b>"
@@ -267,6 +267,21 @@ class TelegramLogsHandler(logging.Handler):
         self.capacity = capacity
         self.lvl = logging.NOTSET
         self._send_lock = asyncio.Lock()
+        self._send_tasks: set[asyncio.Task] = set()
+
+    def _schedule_send(self, coro) -> asyncio.Task:
+        """Schedule a non-awaited send and keep a strong reference to the task"""
+        task = asyncio.ensure_future(coro)
+        self._send_tasks.add(task)
+        task.add_done_callback(self._on_send_done)
+        return task
+
+    def _on_send_done(self, task: asyncio.Task):
+        self._send_tasks.discard(task)
+        if not task.cancelled():
+            # Retrieve the exception, so asyncio doesn't warn about it
+            with contextlib.suppress(Exception):
+                task.exception()
 
     def install_tg_log(self, mod: Module):
         if getattr(self, "_task", False):
@@ -516,7 +531,7 @@ class TelegramLogsHandler(logging.Handler):
 
                 while self._queue[client_id]:
                     if chunk := self._queue[client_id].pop(0):
-                        asyncio.ensure_future(
+                        self._schedule_send(
                             self._mods[client_id].inline.bot.send_message(
                                 self._mods[client_id].logchat,
                                 f"<code>{chunk}</code>",
@@ -651,7 +666,7 @@ async def check_branch(me_id: int, allowed_ids: list, self):
     try:
         reset_to_master(repo_path)
         restore_worktree(repo_path)
-        self.client.log_out()
+        await self.client.log_out()
     except Exception:
         pass
 
@@ -669,8 +684,14 @@ _tg_formatter = RedactingFormatter(
     style="%",
 )
 
+_LOG_DIR = (
+    "/data"
+    if "DOCKER" in os.environ
+    else os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+)
+
 rotating_handler = PrivateRotatingFileHandler(
-    filename="heroku.log",
+    filename=os.path.join(_LOG_DIR, "heroku.log"),
     mode="a",
     maxBytes=10 * 1024 * 1024,
     backupCount=1,
