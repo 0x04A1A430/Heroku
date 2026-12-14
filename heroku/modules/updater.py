@@ -223,7 +223,8 @@ class UpdaterMod(loader.Module):
             except Exception:
                 pass
 
-    @loader.loop(interval=60, autostart=True)
+    # Auto-updates disabled by owner request — manual updates only (`/update`).
+    @loader.loop(interval=60, autostart=False)
     async def poller(self):
         if NO_GIT:
             return

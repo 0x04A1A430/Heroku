@@ -2358,7 +2358,8 @@ class LoaderMod(loader.Module):
 
         await asyncio.gather(*(check(name, url) for name, url in modules.items()))
 
-    @loader.loop(interval=60, wait_before=True, autostart=True)
+    # Auto-updates disabled by owner request — modules update only manually.
+    @loader.loop(interval=60, wait_before=True, autostart=False)
     async def _auto_update_modules(self):
         if not self.fully_loaded or self._storage is None:
             return
