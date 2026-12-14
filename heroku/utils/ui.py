@@ -4,12 +4,16 @@
 - тон домашний, но без воды: строчная первая буква, одна мысль на строку;
 - маркер статуса — ровно один premium-эмодзи из ICON_* в начале;
 - каомодзи — одно на сообщение, в конце фразы (``{k}``/``k()``);
+- строк данных максимум три: поля склеивать ``grp(kv(...), kv(...))``,
+  одиночная пара — ``row``; всё, что не влезло, — в ``note`` одной фразой;
+- по умолчанию — ``brief``: живая фраза строчными без пустых строк и списков,
+  остальные строки — обычная проза через «·», без «label — value»;
 - значения — в ``<code>``, лимиты и причины — в ``<blockquote>``;
 - последняя строка — ``подробнее: /команда``, если есть что пояснить.
 
 Модули импортируют::
 
-    from ..utils.ui import ICON_OK, card, err, k, ok, row
+    from ..utils.ui import ICON_OK, brief, card, err, grp, k, kv, ok, row
 """
 
 from __future__ import annotations
@@ -87,13 +91,42 @@ def note(text: str) -> str:
 
 
 def row(label: str, value: Any) -> str:
-    """Строка «параметр — значение» для списков и настроек."""
-    return f"{esc(label)} — <code>{esc(value)}</code>"
+    """Пара «подпись значение» строчными — как в обычной переписке."""
+    return f"{esc(label)} <code>{esc(value)}</code>"
+
+
+def kv(label: str, value: Any) -> str:
+    """Пара «label значение» без тире — для склейки нескольких в строку."""
+    return f"{esc(label)} <code>{esc(value)}</code>"
+
+
+def grp(*cells: str) -> str:
+    """Несколько пар в одну строку через « · »: главный способ ужать карточку."""
+    return " · ".join(cell for cell in cells if cell)
+
+
+def brief(
+    icon: str, head: str, *lines: str, kao: str | None = None
+) -> str:
+    """Живое короткое сообщение: фраза-статус и до трёх строк прозы под ней.
+
+    Никаких пустых строк и списков «label — value»: так пишут другу,
+    а не в поддержку. Каомодзи — одно, в конце первой строки.
+    """
+    body = [part for part in lines if part]
+    text = f"{icon} {head} {kao or k()}"
+    if body:
+        text += "\n\n" + "\n".join(body)
+    return text
 
 
 def line(icon: str, text: str, kao: str | None = None) -> str:
-    """Первая строка сообщения: маркер статуса, мысль и каомодзи."""
-    return f"{icon} {text} {kao or k()}"
+    """Первая строка сообщения: маркер статуса, мысль и каомодзи.
+
+    ``kao=""`` — без каомодзи (для ошибок: там оно лишнее).
+    """
+    tail = k() if kao is None else kao
+    return " ".join(part for part in (icon, text, tail) if part)
 
 
 def card(
@@ -109,7 +142,7 @@ def card(
     if hint:
         parts.append(note(hint))
     if rows:
-        parts.append("\n".join(rows))
+        parts.append(" · ".join(rows))
     if more:
         parts.append(f"подробнее: {more}")
     return "\n\n".join(parts)
@@ -121,12 +154,12 @@ def ok(text: str, hint: str | None = None, rows: Iterable[str] | None = None,
 
 
 def err(text: str, hint: str | None = None, rows: Iterable[str] | None = None,
-        more: str | None = None, kao: str | None = None) -> str:
+        more: str | None = None, kao: str | None = "") -> str:
     return card(ICON_ERROR, text, hint, rows, more, kao)
 
 
 def warn(text: str, hint: str | None = None, rows: Iterable[str] | None = None,
-         more: str | None = None, kao: str | None = None) -> str:
+         more: str | None = None, kao: str | None = "") -> str:
     return card(ICON_WARN, text, hint, rows, more, kao)
 
 
