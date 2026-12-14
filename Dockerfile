@@ -29,6 +29,17 @@ RUN apt-get update && apt-get install --no-install-recommends -y \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
+# Latest static ffmpeg/ffprobe (overrides distro build; used by yt-dlp muxing)
+RUN set -eux; \
+    curl -fL --retry 3 -o /tmp/ffmpeg.tar.xz \
+      https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz; \
+    mkdir -p /tmp/ffx; \
+    tar xJf /tmp/ffmpeg.tar.xz -C /tmp/ffx --strip-components=1; \
+    install -m 0755 /tmp/ffx/bin/ffmpeg /usr/local/bin/ffmpeg; \
+    install -m 0755 /tmp/ffx/bin/ffprobe /usr/local/bin/ffprobe; \
+    rm -rf /tmp/ffmpeg.tar.xz /tmp/ffx; \
+    /usr/local/bin/ffmpeg -version | head -1
+
 # Install uv
 ADD https://astral.sh/uv/install.sh /uv-install.sh
 RUN env UV_NO_PROGRESS=1 UV_PYTHON_PREFERENCE=only-system \
