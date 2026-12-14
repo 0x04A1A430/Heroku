@@ -8,7 +8,7 @@
 
 # ©️ Codrago, 2024-2030
 # This file is a part of Heroku Userbot
-# 🌐 https://github.com/Heroku-userbot/Heroku
+# 🌐 https://github.com/0x04A1A430/Heroku
 # You can redistribute it and/or modify it under the terms of the GNU AGPLv3
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -53,7 +53,9 @@ async def check_branch(me_id: int, allowed_ids: list[int] | None, self):
 
     try:
         with git.Repo(path=repo_path) as repo:
-            if me_id in allowed_ids:
+            # Empty list means the allowed-ids source is unavailable
+            # (e.g. a personal fork without modules-web) - don't force master
+            if not allowed_ids or me_id in allowed_ids:
                 return
 
             branch_name = get_branch_name(repo_path)

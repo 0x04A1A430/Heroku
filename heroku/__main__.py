@@ -8,7 +8,7 @@
 
 # ©️ Codrago, 2024-2030
 # This file is a part of Heroku Userbot
-# 🌐 https://github.com/Heroku-userbot/Heroku
+# 🌐 https://github.com/0x04A1A430/Heroku
 # You can redistribute it and/or modify it under the terms of the GNU AGPLv3
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -21,7 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ._internal import restart
+from ._internal import build_pip_command, restart
 
 if "--no-git" in sys.argv:
     os.environ["HEROKU_NO_GIT"] = "1"
@@ -99,35 +99,17 @@ def get_file_hash(filename):
 
 
 def deps():
-    try:
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "pip",
-                "install",
-                "--upgrade",
-                "-q",
-                "--disable-pip-version-check",
-                "--no-warn-script-location",
-                "-r",
-                "requirements.txt",
-            ],
-            check=True,
-            timeout=600,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-        )
-    except subprocess.CalledProcessError as e:
-        print(
-            f"\U0001f6ab pip failed with exit code {e.returncode}:\n"
-            f"{(e.stdout or '') + (e.stderr or '')}".rstrip()
-        )
-        raise
-    except subprocess.TimeoutExpired:
-        print("\U0001f6ab pip didn't finish in 600 seconds")
-        raise
+    subprocess.run(
+        build_pip_command(
+            "--upgrade",
+            "-q",
+            "-r",
+            "requirements.txt",
+        ),
+        check=True,
+        timeout=1200,
+        capture_output=True,
+    )
     with open(".requirements_hash", "w") as f:
         f.write(get_file_hash("requirements.txt"))
 

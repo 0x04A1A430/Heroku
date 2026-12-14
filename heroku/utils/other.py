@@ -1,6 +1,6 @@
 # ©️ Codrago, 2024-2030
 # This file is a part of Heroku Userbot
-# 🌐 https://github.com/Heroku-userbot/Heroku
+# 🌐 https://github.com/0x04A1A430/Heroku
 # You can redistribute it and/or modify it under the terms of the GNU AGPLv3
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -27,6 +27,8 @@ from herokutl.tl.functions.channels import (
 from herokutl.tl.types import (
     ChatAdminRights,
 )
+
+from .._internal import build_pip_command, find_uv  # noqa: F401
 
 from ..tl_cache import CustomTelegramClient
 from ..types import ListLike
@@ -273,13 +275,15 @@ async def allowed_ids(client) -> list[int] | None:
     successfully read list
     :return: allowed list ids or `None`
     """
-    from .._internal import private_write
+    from .._internal import fetch_text, private_write
 
     try:
-        message = await client.get_messages(
-            ALLOWED_IDS_CHANNEL, ids=ALLOWED_IDS_MESSAGE
+        content = await run_sync(
+            fetch_text,
+            "https://raw.githubusercontent.com/0x04A1A430/modules-web/main/mods/ids/allowed_ids.txt",
+            max_size=1024 * 1024,
         )
-        ids = _parse_ids(message.raw_text or "")
+        ids = _parse_ids(content or "")
         if ids:
             with contextlib.suppress(Exception):
                 private_write(_ALLOWED_IDS_CACHE, json.dumps(ids))

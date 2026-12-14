@@ -6,7 +6,7 @@
 
 # ©️ Codrago, 2024-2030
 # This file is a part of Heroku Userbot
-# 🌐 https://github.com/Heroku-userbot/Heroku
+# 🌐 https://github.com/0x04A1A430/Heroku
 # You can redistribute it and/or modify it under the terms of the GNU AGPLv3
 # 🔑 https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -155,9 +155,16 @@ class TokenObtainment(InlineUnit):
 
             try:
                 await fw_protect()
-                m = await conv.send_file(
-                    Path(__file__).resolve().parents[2] / "assets" / "heroku.jpeg"
-                )
+                from .. import main
+
+                if "DOCKER" in os.environ:
+                    m = await conv.send_file(
+                        "https://raw.githubusercontent.com/0x04A1A430/Heroku/refs/heads/master/assets/heroku-ava.png"
+                    )
+                else:
+                    m = await conv.send_file(
+                        main.BASE_PATH / "assets" / "heroku-ava.png"
+                    )
                 r = await conv.get_response()
 
                 logger.debug(">> <Photo>")

@@ -3,7 +3,7 @@ set -euo pipefail
 
 APP_NAME="Heroku"
 MODULE_NAME="heroku"
-REPO_URL="${HEROKU_REPO_URL:-https://github.com/Heroku-userbot/Heroku.git}"
+REPO_URL="${HEROKU_REPO_URL:-https://github.com/0x04A1A430/Heroku.git}"
 VENV_DIR="${HEROKU_VENV_DIR:-.venv}"
 LOG_FILE="$PWD/heroku-install.log"
 
@@ -234,7 +234,17 @@ install_python_packages() {
 
 	info "Installing Python dependencies..."
 	${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$venv_python" -m pip install --upgrade pip setuptools wheel >>"$LOG_FILE" 2>&1 || fail "Pip upgrade failed." 4
-	${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$venv_python" -m pip install --upgrade -r requirements.txt --disable-pip-version-check >>"$LOG_FILE" 2>&1 || fail "Requirements installation failed." 4
+	${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$venv_python" -m pip install -q uv >>"$LOG_FILE" 2>&1 || true
+
+	if [ -x "$VENV_DIR/bin/uv" ]; then
+		${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} env VIRTUAL_ENV="$PWD/$VENV_DIR" "$VENV_DIR/bin/uv" \
+			pip install --upgrade -r requirements.txt >>"$LOG_FILE" 2>&1 ||
+			fail "Requirements installation failed." 4
+	else
+		${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$venv_python" -m pip install --upgrade \
+			-r requirements.txt --disable-pip-version-check >>"$LOG_FILE" 2>&1 ||
+			fail "Requirements installation failed." 4
+	fi
 
 	${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$venv_python" - >>"$LOG_FILE" 2>&1 <<'PY' || true
 import hashlib
@@ -250,7 +260,7 @@ start_app() {
 		exec </dev/tty
 	fi
 
-	exec ${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} "$VENV_DIR/bin/python" -m "$MODULE_NAME" "$@"
+	exec ${RUN_AS_USER[@]+"${RUN_AS_USER[@]}"} env VIRTUAL_ENV="$PWD/$VENV_DIR" "$VENV_DIR/bin/python" -m "$MODULE_NAME" "$@"
 }
 
 main() {
